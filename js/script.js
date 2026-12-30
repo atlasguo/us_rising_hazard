@@ -484,7 +484,7 @@ window.addEventListener("resize", function () {
 	}
 });
 
-// Map settings panel (glow, symbol size, low-score, map label and state border opacity)
+// Map settings panel (scores, symbols, reference layers and theme)
 const settingsContainer = document.createElement("div");
 settingsContainer.id = "settingsContainer";
 
@@ -572,14 +572,16 @@ function formatSignedNumber(number) {
 	return number > 0 ? `+${number}` : String(number).replace("-", "\u2212");
 }
 
-const symbolSettings = addSettingGroup("Hazard symbols");
-addSettingSlider(symbolSettings, "symbolSize", "Size", 50, 200, 100);
-addSettingSlider(symbolSettings, "scoreBoost", "Score boost", -100, 100, 0, formatSignedNumber);
-addSettingSlider(symbolSettings, "lowScoreOpacity", "Low-score opacity", 0, 300, 100);
-addSettingSlider(symbolSettings, "glow", "Glow effect", 0, 120, 80);
-const blendSwitch = addSettingSwitch(symbolSettings, "blend", "Blend mode"); // map.js adds the choices of the current theme
+// Order: which scores stand out, how the symbols look, what is around them, then the theme
+const scoreSettings = addSettingGroup("Scores");
+addSettingSlider(scoreSettings, "scoreBoost", "Score boost", -100, 100, 0, formatSignedNumber);
+addSettingSlider(scoreSettings, "lowScoreOpacity", "Low-score opacity", 0, 300, 100);
 
-const referenceSettings = addSettingGroup("Map reference opacity");
+const symbolSettings = addSettingGroup("Symbols");
+addSettingSlider(symbolSettings, "symbolSize", "Size", 50, 200, 100);
+addSettingSlider(symbolSettings, "glow", "Glow effect", 0, 120, 80);
+
+const referenceSettings = addSettingGroup("Reference opacity");
 addSettingSlider(referenceSettings, "labelOpacity", "Place labels", 0, 100, 100);
 addSettingSlider(referenceSettings, "borderOpacity", "State borders", 0, 100, 10);
 

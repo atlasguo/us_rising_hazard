@@ -1,8 +1,9 @@
 require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/widgets/Search", "esri/geometry/support/webMercatorUtils"], function (Map, MapView, GeoJSONLayer, Search, webMercatorUtils) {
 
 	// What changes on the map between the dark and light themes (panel colors are in style.css).
-	// Lighten and screen need a dark background, multiply and darken a light one. Each theme has its own glow: bloom adds light,
-	// which multiply cannot show, so the light theme spreads each symbol's color outward like ink on paper.
+	// Lighten keeps the hues clear on a dark background; multiply adds contrast on a light one.
+	// Each theme has its own glow: bloom adds light, which multiply cannot show, so the light theme
+	// spreads each symbol's color outward like ink on paper.
 	const mapThemes = {
 		dark: {
 			basemap: "dark-gray",
@@ -10,10 +11,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			exportFooter: "#141414",
 			exportText: "#f5f5f5",
 			blendMode: "lighten",
-			blendOptions: [
-				{ mode: "lighten", name: "Lighten", hint: "Overlaps keep the brighter color" },
-				{ mode: "screen", name: "Screen", hint: "Overlaps add up and get brighter" }
-			],
 			glowName: "Glow effect",
 			hexOutline: [255, 255, 255, 0.3],
 			stateOutline: [255, 255, 255, 1]
@@ -24,10 +21,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			exportFooter: "#ffffff",
 			exportText: "#222222",
 			blendMode: "multiply",
-			blendOptions: [
-				{ mode: "multiply", name: "Multiply", hint: "Overlaps add up and get darker" },
-				{ mode: "darken", name: "Darken", hint: "Overlaps keep the darker color" }
-			],
 			glowName: "Ink bleed",
 			hexOutline: [0, 0, 0, 0.6],
 			stateOutline: [0, 0, 0, 1]
@@ -523,33 +516,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	const glowSlider = document.getElementById("glowSlider");
 	applyGlowIntensity(Number(glowSlider.value));
 
-	// Use a blend mode on the map and in the pop-up; each theme remembers its own choice
-	function applyBlendMode(blendMode) {
-		mapTheme.blendMode = blendMode;
-		layers.forEach(function (layer) {
-			layer.blendMode = blendMode;
-		});
-		document.documentElement.style.setProperty("--hazard-blend", blendMode);
-		blendSwitch.querySelectorAll("button").forEach(function (button) {
-			button.setAttribute("aria-pressed", String(button.dataset.blendMode === blendMode));
-		});
-	}
-
-	function updateBlendSwitch() {
-		blendSwitch.replaceChildren(...mapTheme.blendOptions.map(function (option) {
-			const button = document.createElement("button");
-			button.type = "button";
-			button.className = "switch-option";
-			button.dataset.blendMode = option.mode;
-			button.textContent = option.name;
-			button.title = option.hint;
-			button.addEventListener("click", () => applyBlendMode(option.mode));
-			return button;
-		}));
-		applyBlendMode(mapTheme.blendMode);
-	}
-	updateBlendSwitch();
-
 	function applyTheme(themeName) {
 		mapTheme = mapThemes[themeName];
 		document.documentElement.dataset.theme = themeName;
@@ -559,7 +525,9 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 
 		map.basemap = mapTheme.basemap;
 		legendImage.src = mapTheme.legendImage;
-		updateBlendSwitch();
+		layers.forEach(function (layer) {
+			layer.blendMode = mapTheme.blendMode;
+		});
 		updateOutline(hexFeatureLayer, { color: mapTheme.hexOutline });
 		updateOutline(stateFeatureLayer, { color: mapTheme.stateOutline });
 
