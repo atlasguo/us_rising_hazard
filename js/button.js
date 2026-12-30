@@ -33,6 +33,24 @@ infoIcon.className = "fas fa-info-circle";
 infoIcon.id = "infoIcon";
 infoButton.appendChild(infoIcon);
 
+// Create export button; map.js draws and saves the image
+const exportButton = document.createElement("button");
+exportButton.className = "zoom-button mapButton";
+exportButton.id = "exportButton";
+exportButton.innerHTML = "<i class='fas fa-download'></i>";
+
+// Name every button for tooltips and screen readers
+[
+	[infoButton, "About this map"],
+	[homeButton, "Reset view"],
+	[zoomInButton, "Zoom in"],
+	[zoomOutButton, "Zoom out"],
+	[exportButton, "Export as image (PNG)"]
+].forEach(function ([button, name]) {
+	button.title = name;
+	button.setAttribute("aria-label", name);
+});
+
 // Add event listener for info button
 infoButton.addEventListener("click", function () {
 	const infoDialog = document.getElementById("infoDialog");
