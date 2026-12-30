@@ -66,8 +66,8 @@ exportButton.innerHTML = "<i class='fas fa-download'></i>";
 const mapControls = document.createElement("div");
 mapControls.id = "mapControls";
 [
-	["Move the map", zoomInButton, zoomOutButton, compassButton, homeButton],
-	["Image and information", exportButton, infoButton]
+	["Move the map", zoomInButton, zoomOutButton, homeButton, compassButton],
+	["Information and image", infoButton, exportButton]
 ].forEach(function ([name, ...buttons]) {
 	const group = document.createElement("div");
 	group.className = "control-group";

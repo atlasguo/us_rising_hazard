@@ -12,6 +12,7 @@
 	--text-md: 14px;
 	--text-lg: 20px;
 	--text-xl: 32px;
+	--panel-bottom: 24px; /* Room for the Esri line below the panels */
 	/* Corners: panels, then buttons, then parts inside buttons and panels */
 	--radius-lg: 12px;
 	--radius-md: 8px;
@@ -133,7 +134,7 @@ body,
 
 #legendContainer {
 	position: absolute;
-	bottom: 14px;
+	bottom: var(--panel-bottom);
 	right: 14px;
 	width: 320px;
 	background: var(--panel-bg);
@@ -586,8 +587,9 @@ body,
 	outline-offset: 2px;
 }
 
-/* Basemap sources and "Powered by Esri": one quiet line in the margin below the panels. A click shows it in full. */
+/* Basemap sources and "Powered by Esri": one quiet line below the panels. A click shows it in full. */
 .esri-view .esri-attribution {
+	bottom: 4px;
 	height: auto;
 	min-height: 14px;
 	padding: 0 14px;
@@ -726,7 +728,7 @@ body,
 }
 
 #layerPanelContent {
-	overflow: auto;
+	overflow: hidden auto;
 	scrollbar-width: thin;
 	scrollbar-color: var(--slider-track) transparent;
 	display: none;
@@ -738,6 +740,7 @@ body,
 
 #layerPanelContent label {
 	color: var(--dark-theme-color);
+	white-space: nowrap;
 	cursor: pointer;
 	font-size: var(--text-sm);
 	line-height: 1.2;
@@ -752,6 +755,13 @@ body,
 	padding: 0;
 	display: flex;
 	align-items: center;
+}
+
+/* Fill the row, so that the margins are the same on all sides */
+#showAllButton,
+#clearButton {
+	flex: 1 1 auto;
+	padding: 0 8px;
 }
 
 #exploreButton {
@@ -771,7 +781,7 @@ body,
 #settingsContainer {
 	position: absolute;
 	left: 14px;
-	bottom: 14px;
+	bottom: var(--panel-bottom);
 	width: 300px;
 	background: var(--panel-bg);
 	border: none;
@@ -781,13 +791,13 @@ body,
 	color: var(--text-primary);
 	overflow: hidden;
 	box-sizing: border-box;
-	max-height: calc(100vh - 28px);
+	max-height: calc(100vh - 14px - var(--panel-bottom));
 	transition: width 0.28s ease, max-height 0.28s ease, padding 0.28s ease;
 }
 
 #settingsContainer.is-collapsed {
 	width: 250px;
-	max-height: 122px;
+	max-height: 126px;
 }
 
 #settingsHeader {
@@ -798,7 +808,7 @@ body,
 	font-weight: 700;
 	letter-spacing: 0.4px;
 	color: var(--text-primary);
-	margin-bottom: 8px;
+	margin-bottom: 12px;
 	gap: 10px;
 	cursor: pointer;
 	overflow: hidden;
@@ -962,7 +972,6 @@ body,
 	#legendContainer {
 		width: 280px;
 		right: 10px;
-		bottom: 10px;
 	}
 
 	#layerPanelContainer {
@@ -972,7 +981,6 @@ body,
 
 	#settingsContainer {
 		left: 10px;
-		bottom: 10px;
 	}
 
 	.search-widget-container {
@@ -994,18 +1002,14 @@ body,
 		width: calc(100vw - 20px) !important;
 	}
 
-	#legendContainer {
-		bottom: 14px;
-	}
-
 	#settingsContainer {
-		bottom: calc(24px + var(--legend-height, 60px));
-		max-height: calc(100vh - 44px - var(--legend-height, 60px));
+		bottom: calc(10px + var(--panel-bottom) + var(--legend-height, 60px));
+		max-height: calc(100vh - 20px - var(--panel-bottom) - var(--legend-height, 60px));
 	}
 
 	#tractNotice {
 		top: auto;
-		bottom: calc(34px + var(--legend-height, 60px) + var(--settings-height, 114px));
+		bottom: calc(20px + var(--panel-bottom) + var(--legend-height, 60px) + var(--settings-height, 118px));
 	}
 
 	/* The open list is wide enough to reach under the search box */

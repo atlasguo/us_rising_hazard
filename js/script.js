@@ -258,7 +258,7 @@ legendHeader.id = "legendHeader";
 
 // Add icon to the legend header
 const legendIcon = document.createElement("img");
-legendIcon.src = "img/icon.png";
+legendIcon.src = "img/icon.png?v=2";
 legendHeader.appendChild(legendIcon);
 
 legendHeader.innerHTML += "LEGEND (Interactive)";
@@ -330,6 +330,7 @@ layerPanelContainer.id = "layerPanelContainer";
 layerPanelContainer.style.width = "52px";
 
 const collapsedLayerPanelWidth = 52;
+const minExpandedLayerPanelWidth = 144; // Room for the longest name beside the scrollbar
 const maxExpandedLayerPanelWidth = 360;
 let expandedLayerPanelWidth = "360px";
 
@@ -340,8 +341,9 @@ function updateExpandedLayerPanelWidth() {
 	layerPanelContainer.style.width = "auto";
 	layerPanelContainer.style.maxWidth = `${maxExpandedLayerPanelWidth}px`;
 
-	const measuredWidth = Math.ceil(layerPanelContainer.getBoundingClientRect().width);
-	const clampedWidth = Math.min(Math.max(measuredWidth, collapsedLayerPanelWidth), maxExpandedLayerPanelWidth);
+	const sidePadding = 12; // Not part of the CSS width
+	const measuredWidth = Math.ceil(layerPanelContainer.getBoundingClientRect().width) - sidePadding;
+	const clampedWidth = Math.min(Math.max(measuredWidth, minExpandedLayerPanelWidth), maxExpandedLayerPanelWidth);
 	expandedLayerPanelWidth = `${clampedWidth}px`;
 
 	layerPanelContainer.style.width = previousWidth;
@@ -364,8 +366,8 @@ function getLayerPanelReserve() {
 	if (!isSettingsPanelReady) {
 		return 120;
 	}
-	// 82 = the settings panel's own spacing plus the margins around and between the panels
-	const reserve = settingsHeader.offsetHeight + unitsSwitch.offsetHeight + (isSettingsExpanded ? settingsBody.scrollHeight : 0) + 82;
+	// 96 = the settings panel's own spacing plus the margins around and between the panels
+	const reserve = settingsHeader.offsetHeight + unitsSwitch.offsetHeight + (isSettingsExpanded ? settingsBody.scrollHeight : 0) + 96;
 	return isPhone() ? reserve + 6 + legendContainer.offsetHeight : reserve; // On phones the settings sit above the legend
 }
 
