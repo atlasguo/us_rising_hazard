@@ -1,8 +1,30 @@
 const hexPopupTemplate = {
-	title: "Risk Score of Selected<br>1K-SQ-MI Hexagon",
+	title: getHexPopupTitle,
 	outFields: ["*"],
 	content: createHexPopupContent
 };
+
+// The map shows hexagons of three sizes, or the original counties and census tracts, depending on the zoom level.
+// IDs look like CONT_AT-41 (large), CONT_T12_-34 (medium), CONT_U25_-68 (small), county_55025 and tract_55025000100.
+const mapLevels = {
+	large: { size: "1K-SQ-MI", note: "1,000 sq mi hexagons, average of county scores" },
+	medium: { size: "250-SQ-MI", note: "250 sq mi hexagons, average of county scores" },
+	small: { size: "62.5-SQ-MI", note: "62.5 sq mi hexagons, average of tract scores" },
+	county: { note: "Counties. Some overlapping symbols are hidden" },
+	tract: { note: "Census tracts. Some overlapping symbols are hidden" }
+};
+const tractLevels = ["small", "tract"]; // Levels with scores of census tracts instead of counties
+
+function getMapLevel(attributes) {
+	const [prefix, code] = attributes.HexID.split("_");
+	return prefix in mapLevels ? prefix : ({ T: "medium", U: "small" }[code[0]] || "large");
+}
+
+function getHexPopupTitle(event) {
+	const attributes = event.graphic.attributes;
+	const size = mapLevels[getMapLevel(attributes)].size;
+	return size ? `Risk Score of Selected<br>${size} Hexagon` : `Risk Score of<br>${attributes.Name}`;
+}
 
 const svgNamespace = "http://www.w3.org/2000/svg";
 
@@ -15,17 +37,29 @@ function createSvgElement(tagName, attributes) {
 // Same proportions as the map symbol: 18 circles of radius 6, placed 9 from the center
 const flowerCircleRadius = 6;
 const flowerCircleOffset = 9;
+let circleSizeFactor = 1; // Set by the Circle size slider; the ring of circles keeps its width
+
+function getFlowerViewBox() {
+	const halfWidth = flowerCircleOffset + flowerCircleRadius * circleSizeFactor + 2; // Room for the glow
+	return `${-halfWidth} ${-halfWidth} ${2 * halfWidth} ${2 * halfWidth}`;
+}
+
+function setCircleSize(factor) {
+	circleSizeFactor = factor;
+	// Keep an open pop-up in step with the map
+	document.querySelectorAll(".hex-flower").forEach((flower) => flower.setAttribute("viewBox", getFlowerViewBox()));
+	document.querySelectorAll(".hex-petal").forEach((petal) => petal.setAttribute("r", flowerCircleRadius * factor));
+}
 
 // Opacity scale of the hazard symbols, shared by the map layers and the popup
 const hazardLayerOpacity = 0.8;
-const scoreOpacityStops = [
+const defaultScoreOpacityStops = [
 	{ value: 0, opacity: 0.01 },
 	{ value: 70, opacity: 0.05 },
 	{ value: 85, opacity: 0.10 },
 	{ value: 100, opacity: 1 }
 ];
-
-const defaultScoreOpacityStops = scoreOpacityStops.map((stop) => ({ ...stop }));
+const scoreOpacityStops = defaultScoreOpacityStops.map((stop) => ({ ...stop }));
 
 // Two sliders in Map Settings reshape the scale:
 // - lowScorePercent scales the opacity of every stop except the top one; at 0 the low scores disappear
@@ -49,10 +83,11 @@ function getPetalOpacity(score) {
 
 // Read the scale at any score, in a straight line between stops as the map does
 function getScoreOpacity(score) {
+	const stops = scoreOpacityStops;
 	const clamped = Math.max(0, Math.min(score, 100));
-	const upperIndex = Math.max(1, scoreOpacityStops.findIndex((stop) => clamped <= stop.value));
-	const lower = scoreOpacityStops[upperIndex - 1];
-	const upper = scoreOpacityStops[upperIndex];
+	const upperIndex = Math.max(1, stops.findIndex((stop) => clamped <= stop.value));
+	const lower = stops[upperIndex - 1];
+	const upper = stops[upperIndex];
 	const share = (clamped - lower.value) / (upper.value - lower.value);
 	return lower.opacity + (upper.opacity - lower.opacity) * share;
 }
@@ -63,7 +98,7 @@ function createFlowerCircle(index, attributes) {
 	return createSvgElement("circle", {
 		cx: (flowerCircleOffset * Math.cos(angle)).toFixed(3),
 		cy: (-flowerCircleOffset * Math.sin(angle)).toFixed(3),
-		r: flowerCircleRadius,
+		r: flowerCircleRadius * circleSizeFactor,
 		...attributes
 	});
 }
@@ -71,14 +106,17 @@ function createFlowerCircle(index, attributes) {
 // Popup content: a flower that mirrors the map symbol, and bars ranked from high to low
 function createHexPopupContent(event) {
 	const attributes = event.graphic.attributes;
+	const level = getMapLevel(attributes);
 	const hazards = layerNames.map((name, index) => ({
 		name: name,
 		index: index,
 		color: colors[colorIndices[index]],
-		score: Number(attributes[`score${scoreFields[index]}`]) || 0
+		score: Number(attributes[`score${scoreFields[index]}`]) || 0,
+		isRated: attributes[`score${scoreFields[index]}`] !== null
 	}));
 	const ranked = hazards.filter((hazard) => hazard.score > 0).sort((a, b) => b.score - a.score);
-	const zeroHazards = hazards.filter((hazard) => hazard.score <= 0);
+	const zeroHazards = hazards.filter((hazard) => hazard.isRated && hazard.score <= 0);
+	const unratedHazards = hazards.filter((hazard) => !hazard.isRated); // Counties and tracts only
 	const formatScore = (score) => score.toFixed(1);
 
 	const container = document.createElement("div");
@@ -89,7 +127,7 @@ function createHexPopupContent(event) {
 	overview.className = "hex-overview";
 	const flower = createSvgElement("svg", {
 		class: "hex-flower",
-		viewBox: "-17 -17 34 34",
+		viewBox: getFlowerViewBox(),
 		role: "img",
 		"aria-label": "Hazard scores drawn like the map symbol: higher scores are more opaque"
 	});
@@ -165,11 +203,21 @@ function createHexPopupContent(event) {
 	});
 	container.appendChild(list);
 
+	function addNote(text) {
+		const note = document.createElement("p");
+		note.className = "hex-zero";
+		note.textContent = text;
+		container.appendChild(note);
+	}
+	const listNames = (items) => items.map((hazard) => hazard.name).join(", ");
 	if (zeroHazards.length > 0) {
-		const zeroNote = document.createElement("p");
-		zeroNote.className = "hex-zero";
-		zeroNote.textContent = `Score 0: ${zeroHazards.map((hazard) => hazard.name).join(", ")}`;
-		container.appendChild(zeroNote);
+		addNote(`Score 0: ${listNames(zeroHazards)}`);
+	}
+	if (unratedHazards.length > 0) {
+		addNote(`Not rated by FEMA: ${listNames(unratedHazards)}`);
+	}
+	if (tractLevels.includes(level)) {
+		addNote("FEMA ranks census tracts against each other, so these scores cannot be compared with county scores.");
 	}
 
 	// Pointing at a petal or a bar highlights both
@@ -205,9 +253,6 @@ function createHexPopupContent(event) {
 // Create a collapsible legend section
 const legendContainer = document.createElement("div");
 legendContainer.id = "legendContainer";
-legendContainer.style.maxHeight = "58px";
-legendContainer.style.width = "270px";
-
 const legendHeader = document.createElement("div");
 legendHeader.id = "legendHeader";
 
@@ -216,7 +261,7 @@ const legendIcon = document.createElement("img");
 legendIcon.src = "img/icon.png";
 legendHeader.appendChild(legendIcon);
 
-legendHeader.innerHTML += "LEGEND (Spectrum)";
+legendHeader.innerHTML += "LEGEND (Interactive)";
 
 // Add toggle button to the legend header
 const toggleButton = document.createElement("button");
@@ -230,7 +275,6 @@ legendContainer.appendChild(legendHeader);
 
 const legendContent = document.createElement("div");
 legendContent.id = "legendContent";
-legendContent.style.display = "none";
 const legendImageWrapper = document.createElement("div");
 legendImageWrapper.className = "legend-image-wrapper";
 const legendImage = document.createElement("img");
@@ -243,23 +287,42 @@ legendImageWrapper.appendChild(legendHotspotLayer);
 legendContent.appendChild(legendImageWrapper);
 legendContainer.appendChild(legendContent);
 
+function setLegendExpandedState(isExpanded) {
+	legendContent.style.display = isExpanded ? "block" : "none";
+	legendContainer.style.maxHeight = isExpanded ? "520px" : "60px";
+	legendContainer.style.width = isExpanded ? "420px" : "270px";
+	toggleButton.innerHTML = `<i class='fas fa-chevron-${isExpanded ? "down" : "up"}'></i>`;
+}
+
 legendHeader.addEventListener("click", function () {
-	const infoDialog = document.getElementById("infoDialog");
-	if (infoDialog.style.display === "block") {
-		infoDialog.style.display = "none";
+	document.getElementById("infoDialog").style.display = "none";
+	const isOpening = legendContent.style.display === "none";
+	if (isOpening) {
+		closeOtherPanels("legend");
 	}
-	if (legendContent.style.display === "none") {
-		legendContent.style.display = "block";
-		legendContainer.style.maxHeight = "520px";
-		legendContainer.style.width = "420px";
-		toggleButton.innerHTML = "<i class='fas fa-chevron-down'></i>";
-	} else {
-		legendContent.style.display = "none";
-		legendContainer.style.maxHeight = "58px";
-		legendContainer.style.width = "270px";
-		toggleButton.innerHTML = "<i class='fas fa-chevron-up'></i>";
-	}
+	setLegendExpandedState(isOpening);
 });
+
+// The layers and the legend start open, except on phones, where they would cover the map
+const isPhone = () => window.innerWidth <= 640;
+const isSmallScreen = isPhone();
+setLegendExpandedState(!isSmallScreen);
+
+// Phones have room for one open panel at a time
+function closeOtherPanels(openPanel) {
+	if (!isPhone()) {
+		return;
+	}
+	if (openPanel !== "legend") {
+		setLegendExpandedState(false);
+	}
+	if (openPanel !== "settings") {
+		setSettingsExpandedState(false);
+	}
+	if (openPanel !== "layers") {
+		setLayerPanelExpandedState(false);
+	}
+}
 
 // Create a collapsible layer panel
 const layerPanelContainer = document.createElement("div");
@@ -294,12 +357,16 @@ function refreshLayerPanelExpandedWidth() {
 }
 
 let isSettingsExpanded = false;
+let isSettingsPanelReady = false; // The layer panel is built first
 
 // Vertical space kept free below the layer panel for the settings panel
 function getLayerPanelReserve() {
-	// 58 = the settings panel's own spacing plus the margins around and between the panels
-	const reserve = isSettingsExpanded ? settingsHeader.offsetHeight + settingsBody.scrollHeight + 58 : 120;
-	return window.innerWidth <= 640 ? reserve + 64 : reserve; // On phones the settings sit above the legend
+	if (!isSettingsPanelReady) {
+		return 120;
+	}
+	// 82 = the settings panel's own spacing plus the margins around and between the panels
+	const reserve = settingsHeader.offsetHeight + unitsSwitch.offsetHeight + (isSettingsExpanded ? settingsBody.scrollHeight : 0) + 82;
+	return isPhone() ? reserve + 6 + legendContainer.offsetHeight : reserve; // On phones the settings sit above the legend
 }
 
 function getExpandedLayerPanelHeight() {
@@ -319,7 +386,7 @@ function setLayerPanelExpandedState(isExpanded) {
 	} else {
 		layerPanelContainer.classList.add("is-collapsed");
 		layerPanelContainer.style.width = `${collapsedLayerPanelWidth}px`;
-		layerPanelContainer.style.height = "103px";
+		layerPanelContainer.style.height = "102px";
 		layerToggleButton.innerHTML = "<i class='fas fa-chevron-right'></i>";
 		layerPanelHeader.style.flexDirection = "column";
 		layerPanelContent.style.display = "none";
@@ -359,7 +426,7 @@ layerPanelContainer.style.height = getExpandedLayerPanelHeight();
 // Add content to the layer panel
 const layerNames = [
 	"Heat Wave", "Hurricane", "Tornado", "Strong Wind", "Lightning", "Hail",
-	"Ice Storm", "Winter Weather", "Cold Wave", "Avalanche", "Riverine Flooding",
+	"Ice Storm", "Winter Weather", "Cold Wave", "Avalanche", "Inland Flooding",
 	"Coastal Flooding", "Landslide", "Tsunami", "Earthquake", "Volcanic Activity",
 	"Wildfire", "Drought"
 ];
@@ -380,12 +447,39 @@ const legendHotspots = [
 	{ layerName: "Tsunami", xPct: 38.5, yPct: 80.3, wPct: 10.4, hPct: 6.3 },
 	{ layerName: "Landslide", xPct: 32.6, yPct: 72.8, wPct: 10.2, hPct: 6.5 },
 	{ layerName: "Coastal Flooding", xPct: 21.2, yPct: 65.1, wPct: 18.2, hPct: 6.1 },
-	{ layerName: "Riverine Flooding", xPct: 19.9, yPct: 57.3, wPct: 15.5, hPct: 6.1 },
+	{ layerName: "Inland Flooding", xPct: 19.9, yPct: 57.3, wPct: 15.5, hPct: 6.1 },
 	{ layerName: "Avalanche", xPct: 26.5, yPct: 49.0, wPct: 10.2, hPct: 6.1 },
 	{ layerName: "Cold Wave", xPct: 22.0, yPct: 41.1, wPct: 20.0, hPct: 6.1 },
 	{ layerName: "Winter Weather", xPct: 16.4, yPct: 33.6, wPct: 28.3, hPct: 6.1 },
 	{ layerName: "Ice Storm", xPct: 28.0, yPct: 25.5, wPct: 19.3, hPct: 6.1 }
 ];
+
+// The six categories of the legend, after the EM-DAT disaster classification. Every hazard belongs to one of them,
+// and the hazards of a category sit next to each other on the wheel. The four numbers are % of the legend image.
+const legendCategories = [
+	{ name: "Meteorological", layerNames: ["Hail", "Lightning", "Strong Wind"], box: [35.3, 4.2, 29.9, 6.2] },
+	{ name: "Meteorological (Hot)", layerNames: ["Tornado", "Hurricane", "Heat Wave"], box: [68.8, 13.9, 29.8, 13.4] },
+	{ name: "Climatological", layerNames: ["Drought", "Wildfire"], box: [69.8, 79.4, 27.7, 6.2] },
+	{ name: "Geophysical", layerNames: ["Volcanic Activity", "Earthquake", "Tsunami"], box: [38.9, 89.9, 22.6, 6.2] },
+	{ name: "Hydrological", layerNames: ["Landslide", "Coastal Flooding", "Inland Flooding", "Avalanche"], box: [5.3, 79.4, 25.4, 6.2] },
+	{ name: "Meteorological (Cold)", layerNames: ["Cold Wave", "Winter Weather", "Ice Storm"], box: [3.0, 13.9, 29.9, 13.4] }
+];
+
+function renderLegendCategories() {
+	legendCategories.forEach(function (category) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "legend-hotspot";
+		const hazardList = category.layerNames.join(", ");
+		button.title = hazardList;
+		button.setAttribute("aria-label", `${category.name}: show only ${hazardList}, or all layers if they are already shown alone`);
+		["left", "top", "width", "height"].forEach(function (property, index) {
+			button.style[property] = `${category.box[index]}%`;
+		});
+		button.addEventListener("click", () => window.toggleLayerVisibilityByName?.(...category.layerNames));
+		legendHotspotLayer.appendChild(button);
+	});
+}
 
 function renderLegendHotspots() {
 	legendHotspotLayer.innerHTML = "";
@@ -460,19 +554,20 @@ function renderLegendHotspots() {
 }
 
 renderLegendHotspots();
+renderLegendCategories();
 
 layerPanelContainer.appendChild(layerPanelContent);
 
 layerPanelHeader.addEventListener("click", function () {
 	if (layerPanelContent.style.display === "none") {
+		closeOtherPanels("layers");
 		setLayerPanelExpandedState(true);
 	} else {
 		setLayerPanelExpandedState(false);
 	}
 });
 
-// Start collapsed on narrow screens so the panel does not cover the search box
-if (window.innerWidth <= 640) {
+if (isSmallScreen) {
 	setLayerPanelExpandedState(false);
 }
 
@@ -484,16 +579,57 @@ window.addEventListener("resize", function () {
 	}
 });
 
-// Map settings panel (scores, symbols, reference layers and theme)
+// Tells which level is on the map; sits below the Hexagon and County/Tract buttons
+const levelNote = document.createElement("div");
+levelNote.id = "levelNote";
+levelNote.setAttribute("role", "status");
+function setLevelNote(level) {
+	levelNote.textContent = mapLevels[level].note;
+}
+setLevelNote("large");
+
+// Shown the first time the map changes from hexagons to census tracts by itself, until it is closed; see map.js
+const tractNotice = document.createElement("div");
+tractNotice.id = "tractNotice";
+tractNotice.setAttribute("role", "status");
+tractNotice.hidden = true;
+const tractNoticeText = document.createElement("span");
+tractNoticeText.textContent = "You're now viewing census tracts, the finest detail. Zoom out to return to hexagons.";
+const tractNoticeButton = document.createElement("button");
+tractNoticeButton.type = "button";
+tractNoticeButton.textContent = "Got it";
+tractNotice.append(tractNoticeText, tractNoticeButton);
+
+// Map settings panel
 const settingsContainer = document.createElement("div");
 settingsContainer.id = "settingsContainer";
 
 const settingsHeader = document.createElement("div");
 settingsHeader.id = "settingsHeader";
+const settingsIcon = document.createElement("i");
+settingsIcon.className = "fas fa-sliders-h";
+settingsHeader.appendChild(settingsIcon);
 const settingsTitle = document.createElement("span");
 settingsTitle.id = "settingsTitle";
 settingsTitle.textContent = "MAP SETTINGS";
 settingsHeader.appendChild(settingsTitle);
+
+const settingsResetButton = document.createElement("button");
+settingsResetButton.id = "settingsResetButton";
+settingsResetButton.type = "button";
+settingsResetButton.innerHTML = "<i class='fas fa-undo-alt'></i> Reset";
+settingsResetButton.title = "Back to hexagons, with all sliders at their defaults";
+settingsResetButton.addEventListener("click", function (event) {
+	event.stopPropagation(); // The header itself opens and closes the panel
+	unitsSwitch.querySelector("[data-units='hexagon']").click();
+	settingsBody.querySelectorAll("input").forEach(function (slider) {
+		if (slider.value !== slider.defaultValue) {
+			slider.value = slider.defaultValue;
+			slider.dispatchEvent(new Event("input"));
+		}
+	});
+});
+settingsHeader.appendChild(settingsResetButton);
 
 const settingsToggleButton = document.createElement("button");
 settingsToggleButton.id = "settingsToggleButton";
@@ -509,6 +645,7 @@ function addSettingRow(group, nameElement, ...controls) {
 	row.className = "setting-row";
 	row.append(nameElement, ...controls);
 	group.appendChild(row);
+	return row;
 }
 
 // A titled block of related settings
@@ -528,7 +665,7 @@ function addSettingGroup(title) {
 }
 
 // Slider; map.js connects it to the map
-function addSettingSlider(group, id, labelText, min, max, value, formatValue = (number) => `${number}%`) {
+function addSettingSlider(group, id, labelText, min, max, value, formatValue, explanation) {
 	const label = document.createElement("label");
 	label.htmlFor = `${id}Slider`;
 	label.textContent = labelText;
@@ -539,7 +676,7 @@ function addSettingSlider(group, id, labelText, min, max, value, formatValue = (
 	slider.min = min;
 	slider.max = max;
 	slider.step = 1;
-	slider.value = value;
+	slider.defaultValue = value;
 
 	const valueText = document.createElement("span");
 	valueText.id = `${id}Value`;
@@ -549,81 +686,120 @@ function addSettingSlider(group, id, labelText, min, max, value, formatValue = (
 		valueText.textContent = formatValue(Number(slider.value));
 	});
 
-	addSettingRow(group, label, slider, valueText);
+	addSettingRow(group, label, slider, valueText).title = explanation;
 }
 
-// Switch between two choices; returns the empty switch for its buttons
-function addSettingSwitch(group, id, labelText) {
-	const label = document.createElement("span");
-	label.id = `${id}Label`;
-	label.textContent = labelText;
-
+// Switch between two choices; the first one is on at the start
+function createSettingSwitch(id, name, options) {
 	const switchElement = document.createElement("div");
 	switchElement.id = `${id}Switch`;
 	switchElement.className = "setting-switch";
 	switchElement.setAttribute("role", "group");
-	switchElement.setAttribute("aria-labelledby", label.id);
-
-	addSettingRow(group, label, switchElement);
+	switchElement.setAttribute("aria-label", name);
+	options.forEach(function (option, index) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.className = "switch-option";
+		button.dataset[id] = option.value;
+		button.innerHTML = option.label;
+		button.setAttribute("aria-pressed", String(index === 0));
+		switchElement.appendChild(button);
+	});
 	return switchElement;
+}
+
+function formatPercent(number) {
+	return `${number}%`;
 }
 
 function formatSignedNumber(number) {
 	return number > 0 ? `+${number}` : String(number).replace("-", "\u2212");
 }
 
-// Order: which scores stand out, how the symbols look, what is around them, then the theme
-const scoreSettings = addSettingGroup("Scores");
-addSettingSlider(scoreSettings, "scoreBoost", "Score boost", -100, 100, 0, formatSignedNumber);
-addSettingSlider(scoreSettings, "lowScoreOpacity", "Low-score opacity", 0, 300, 100);
+// Order: what is on the map, how the symbols look, what is around them, then the theme
+// The last text of each slider explains it when the mouse rests on it.
+const createLineIcon = (path) => `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+const hexagonIcon = createLineIcon("M8 1.5 13.6 4.75V11.25L8 14.5 2.4 11.25V4.75Z");
+const countyIcon = createLineIcon("M1.75 2.5H9L10 5 14.25 4V12L11 14.25 7.5 13 1.75 13.5ZM1.75 8 6.5 7.5 10 5M6.5 7.5 7.5 13"); // Three areas with irregular borders
+// The first switch stays on the screen when the panel is closed; map.js applies the choice to the map
+const unitsSwitch = createSettingSwitch("units", "View by", [
+	{ value: "hexagon", label: `${hexagonIcon} Hexagon` },
+	{ value: "original", label: `${countyIcon} County/Tract` }
+]);
+settingsBody.appendChild(levelNote);
 
 const symbolSettings = addSettingGroup("Symbols");
-addSettingSlider(symbolSettings, "symbolSize", "Size", 50, 200, 100);
-addSettingSlider(symbolSettings, "glow", "Glow effect", 0, 120, 80);
+addSettingSlider(symbolSettings, "symbolSize", "Symbol size", 50, 200, 100, formatPercent,
+	"Size of the whole symbol of a place");
+addSettingSlider(symbolSettings, "circleSize", "Circle size", 25, 200, 100, formatPercent,
+	"Size of the 18 hazard circles within each symbol. At 25% they do not overlap; at 200% they overlap heavily");
+addSettingSlider(symbolSettings, "glow", "Glow", 0, 120, 50, formatPercent,
+	"Strength of the soft light or color around the symbols");
+addSettingSlider(symbolSettings, "scoreBoost", "Highlighted scores", -100, 100, 0, formatSignedNumber,
+	"Plus: more scores stand out. Minus: only the highest scores stand out");
+addSettingSlider(symbolSettings, "lowScoreOpacity", "Low-score opacity", 0, 300, 100, formatPercent,
+	"How visible low scores are. At 0% they disappear");
 
-const referenceSettings = addSettingGroup("Reference opacity");
-addSettingSlider(referenceSettings, "labelOpacity", "Place labels", 0, 100, 100);
-addSettingSlider(referenceSettings, "borderOpacity", "State borders", 0, 100, 10);
+const referenceSettings = addSettingGroup("Border and label opacity");
+addSettingSlider(referenceSettings, "unitBorderOpacity", "Hexagon borders", 0, 100, 20, formatPercent, // Or county and tract borders
+	"Borders of the areas that can be clicked");
+addSettingSlider(referenceSettings, "borderOpacity", "State borders", 0, 100, 10, formatPercent,
+	"Borders between states");
+addSettingSlider(referenceSettings, "labelOpacity", "Place names", 0, 100, 100, formatPercent,
+	"Names of cities, states and other places");
 
 const themeSettings = addSettingGroup();
-const themeSwitch = addSettingSwitch(themeSettings, "theme", "Theme"); // map.js applies the choice to the map
-["dark", "light"].forEach(function (themeName) {
-	const option = document.createElement("button");
-	option.type = "button";
-	option.className = "switch-option";
-	option.dataset.theme = themeName;
-	option.innerHTML = themeName === "dark"
-		? "<i class='fas fa-moon'></i> Dark"
-		: "<i class='fas fa-sun'></i> Light";
-	option.setAttribute("aria-pressed", String(themeName === "dark"));
-	themeSwitch.appendChild(option);
-});
+const themeLabel = document.createElement("span");
+themeLabel.textContent = "Theme";
+const themeSwitch = createSettingSwitch("theme", "Theme", [ // map.js applies the choice to the map
+	{ value: "dark", label: "<i class='fas fa-moon'></i> Dark" },
+	{ value: "light", label: "<i class='fas fa-sun'></i> Light" }
+]);
+addSettingRow(themeSettings, themeLabel, themeSwitch).classList.add("has-switch");
 
 function setSettingsExpandedState(isExpanded) {
 	isSettingsExpanded = isExpanded;
 	settingsContainer.classList.toggle("is-collapsed", !isExpanded);
 	settingsToggleButton.innerHTML = isExpanded
-		? "<i class='fas fa-chevron-left'></i>"
-		: "<i class='fas fa-sliders-h'></i>";
+		? "<i class='fas fa-chevron-down'></i>"
+		: "<i class='fas fa-chevron-up'></i>";
 	const actionText = isExpanded ? "Hide map settings" : "Show map settings";
 	settingsToggleButton.title = actionText;
 	settingsToggleButton.setAttribute("aria-label", actionText);
 	settingsToggleButton.setAttribute("aria-expanded", String(isExpanded));
 
-	// The layer panel sits above this one, so leave it less room while the settings are open
+	fitLayerPanel();
+}
+
+// The layer panel sits above this one, so leave it less room while the settings are open
+function fitLayerPanel() {
 	layerPanelContainer.style.setProperty("--layer-panel-reserve", `${getLayerPanelReserve()}px`);
 	if (layerPanelContent.style.display !== "none") {
 		layerPanelContainer.style.height = getExpandedLayerPanelHeight();
 	}
 }
 
+// The heights change when a panel opens and as fonts and icons arrive
+const panelResizeObserver = new ResizeObserver(function () {
+	document.documentElement.style.setProperty("--legend-height", `${legendContainer.offsetHeight}px`); // For phones, see style.css
+	document.documentElement.style.setProperty("--settings-height", `${settingsContainer.offsetHeight}px`);
+	fitLayerPanel();
+});
+panelResizeObserver.observe(settingsContainer);
+panelResizeObserver.observe(legendContainer);
+
 settingsHeader.addEventListener("click", function () {
+	if (!isSettingsExpanded) {
+		closeOtherPanels("settings");
+	}
 	setSettingsExpandedState(!isSettingsExpanded);
 });
 
 settingsContainer.appendChild(settingsHeader);
+settingsContainer.appendChild(unitsSwitch);
 settingsContainer.appendChild(settingsBody);
-setSettingsExpandedState(false); // Hidden until the user opens it
+isSettingsPanelReady = true;
+setSettingsExpandedState(false);
 
 // Define 18 colors in the specified sequence
 const colors = [

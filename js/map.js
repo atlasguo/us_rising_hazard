@@ -1,4 +1,4 @@
-require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/widgets/Search", "esri/geometry/support/webMercatorUtils"], function (Map, MapView, GeoJSONLayer, Search, webMercatorUtils) {
+require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/layers/FeatureLayer", "esri/Graphic", "esri/widgets/Search", "esri/geometry/support/webMercatorUtils"], function (Map, MapView, GeoJSONLayer, FeatureLayer, Graphic, Search, webMercatorUtils) {
 
 	// What changes on the map between the dark and light themes (panel colors are in style.css).
 	// Lighten keeps the hues clear on a dark background; multiply adds contrast on a light one.
@@ -11,7 +11,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			exportFooter: "#141414",
 			exportText: "#f5f5f5",
 			blendMode: "lighten",
-			glowName: "Glow effect",
+			glowName: "Glow",
 			hexOutline: [255, 255, 255, 0.3],
 			stateOutline: [255, 255, 255, 1]
 		},
@@ -21,7 +21,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			exportFooter: "#ffffff",
 			exportText: "#222222",
 			blendMode: "multiply",
-			glowName: "Ink bleed",
+			glowName: "Color halo",
 			hexOutline: [0, 0, 0, 0.6],
 			stateOutline: [0, 0, 0, 1]
 		}
@@ -44,7 +44,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		},
 		constraints: {
 			minZoom: 3, // Minimum zoom level
-			maxZoom: 8, // Maximum zoom level
+			maxZoom: 14, // Maximum zoom level; census tracts in cities are only a few blocks wide
 			// Keep the map center over the U.S. (including AK and HI).
 			// Set by hand because the state layer crosses the 180° meridian, so its extent spans the whole world.
 			geometry: { // About 180°W-65°W, 17°N-72°N in Web Mercator
@@ -58,26 +58,30 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		},
 		popupEnabled: false, // Popups are opened by the click and search handlers below
 		ui: {
-			components: [] // Remove default zoom buttons
+			components: ["attribution"] // Basemap sources and "Powered by Esri", which Esri requires; no default zoom buttons
 		}
 	});
 
-	// Add zoom buttons to the view
-	view.ui.add(zoomInButton, "manual");
-	view.ui.add(zoomOutButton, "manual");
+	// Add the buttons to the view
+	view.ui.add(mapControls, "manual");
 
-	// Add home button to the view
-	view.ui.add(homeButton, "manual");
+	// The arrow of the compass follows the rotation of the map, and a click points north up again
+	view.watch("rotation", function (rotation) {
+		document.getElementById("compassArrow").style.transform = `rotate(${rotation}deg)`;
+	});
+	compassButton.addEventListener("click", function () {
+		view.goTo({ rotation: 0 }).catch(function () { });
+	});
 
-	// Add info button to the view
-	view.ui.add(infoButton, "manual");
-
-	// Add export button to the view
-	view.ui.add(exportButton, "manual");
-
-	// Add the search widget to the right of the zoom buttons
+	// Add the search widget above the buttons
 	const searchWidget = new Search({
-		view: view
+		view: view,
+		includeDefaultSources: function ({ defaultSources }) {
+			defaultSources.forEach(function (source) {
+				source.countryCode = "USA"; // The map has no data for other countries
+			});
+			return defaultSources;
+		}
 	});
 
 	view.ui.add(searchWidget, {
@@ -94,21 +98,26 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		return Promise.resolve();
 	};
 
-	// Large places such as states fit in the view; cities and addresses stop where the hexagons around them are still visible
+	// Large places such as states fit in the view; cities and addresses stop where the hexagons or counties around
+	// them are still visible. With original units, addresses and small places go on to the census tract.
 	const minSearchZoom = 3;
 	const maxSearchZoom = 7;
 	const minPopupSearchZoom = 6;
+	const tractSearchZoom = 12;
+	const minTractFittingZoom = 10; // Places that would fit in the view at this zoom level are small enough
 	function getSearchZoom(extent) {
-		if (!extent) {
-			return maxSearchZoom;
+		let fittingZoom = Infinity; // A single point
+		if (extent) {
+			const mapExtent = extent.spatialReference.isWGS84 ? webMercatorUtils.geographicToWebMercator(extent) : extent;
+			const share = 0.85; // Leave some space around the place
+			const neededResolution = Math.max(mapExtent.width / (view.width * share), mapExtent.height / (view.height * share));
+			if (neededResolution > 0) {
+				fittingZoom = Math.floor(view.zoom + Math.log2(view.resolution / neededResolution));
+			}
 		}
-		const mapExtent = extent.spatialReference.isWGS84 ? webMercatorUtils.geographicToWebMercator(extent) : extent;
-		const share = 0.85; // Leave some space around the place
-		const neededResolution = Math.max(mapExtent.width / (view.width * share), mapExtent.height / (view.height * share));
-		if (!(neededResolution > 0)) {
-			return maxSearchZoom;
+		if (mapUnits === "original" && fittingZoom >= minTractFittingZoom) {
+			return tractSearchZoom;
 		}
-		const fittingZoom = Math.floor(view.zoom + Math.log2(view.resolution / neededResolution));
 		return Math.max(minSearchZoom, Math.min(maxSearchZoom, fittingZoom));
 	}
 
@@ -187,29 +196,39 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		view.goTo({
 			target: point,
 			zoom: zoom
-		}).then(function () {
+		}).then(async function () {
 			// One hexagon says little about a whole state, and its pop-up would cover the map
 			if (zoom < minPopupSearchZoom) {
 				return;
 			}
 
-			// Query the hexFeatureLayer to show the pop-up
-			hexFeatureLayer.queryFeatures({
+			// Query the hexagons, counties or tracts on the map to show the pop-up
+			if (mapUnits === "original") {
+				await updateOriginalUnits();
+			} else if (view.scale < mediumLevelScale) {
+				await loadMediumLevel();
+			}
+			areaLayers[currentLevel].queryFeatures({
 				geometry: point,
 				spatialRelationship: "intersects",
 				returnGeometry: true,
 				outFields: ["*"]
 			}).then(function (results) {
 				if (results.features.length > 0) {
-					openHexPopup(results.features, point);
+					openHexPopup(results.features.slice(0, 1), point);
 				}
 			});
+		}).catch(function (error) {
+			if (error.name !== "AbortError" && error.name !== "view:goto-interrupted") { // The user moved the map meanwhile
+				console.error("[search] Could not show the place", error);
+			}
 		});
 	});
 
 	// Add event listener for map click to show popup
 	view.on("click", function (event) {
-		view.hitTest(event, { include: [hexFeatureLayer] }).then(function (response) {
+		const clickableLayers = Object.values(areaLayers).filter((layer) => layer.visible && map.layers.includes(layer));
+		view.hitTest(event, { include: clickableLayers }).then(function (response) {
 			// Hide the infoDialog on first map interaction.
 			const infoDialog = document.getElementById("infoDialog");
 			if (infoDialog.style.display === "block") {
@@ -217,7 +236,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			}
 
 			const hexHit = response.results.find(function (result) {
-				return result?.graphic?.layer === hexFeatureLayer;
+				return clickableLayers.includes(result?.graphic?.layer);
 			});
 
 			if (!hexHit) {
@@ -232,16 +251,58 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	// The data files live in this repository (see README.md)
 	const featureLayerUrl = "data/points.geojson";
 
+	// Circle size in points at each map scale (zoom level 3 = 36978595, half as much at each level after).
+	// A whole symbol is 2.5 circles wide. Large and medium hexagons: the symbols grow with the map, so they fill the same
+	// share of the hexagon at every zoom level. The others grow more slowly, as they would soon cover the map.
+	const symbolSizeStops = {
+		large: [
+			{ value: 36978595, size: 1.65 },
+			{ value: 18489298, size: 3.3 },
+			{ value: 9244649, size: 6.6 },
+			{ value: 4622324, size: 13.2 },
+			{ value: 2311162, size: 26.4 }
+		],
+		medium: [
+			{ value: 4622324, size: 6.3 },
+			{ value: 2311162, size: 12.6 },
+			{ value: 1155581, size: 25.2 }
+		],
+		small: [
+			{ value: 2311162, size: 6 },
+			{ value: 1155581, size: 11.5 },
+			{ value: 577791, size: 19 },
+			{ value: 288895, size: 30 }
+		],
+		county: [
+			{ value: 36978595, size: 2.1 },
+			{ value: 18489298, size: 3.4 },
+			{ value: 9244649, size: 6 },
+			{ value: 4622324, size: 9.2 },
+			{ value: 2311162, size: 12.7 }
+		],
+		tract: [
+			{ value: 1155581, size: 9.5 },
+			{ value: 577791, size: 12.2 },
+			{ value: 288895, size: 15 },
+			{ value: 18056, size: 18 }
+		]
+	};
+
+	function getSizeStops(level, sizeFactor) {
+		return symbolSizeStops[level].map((stop) => ({ value: stop.value, size: stop.size * sizeFactor }));
+	}
+
 	// Renderer for one hazard layer; sizeFactor scales its symbols (1 = default size)
-	function createPointRenderer(offsetX, offsetY, scoreField, color, sizeFactor) {
+	function createPointRenderer(offsetX, offsetY, scoreField, color, sizeFactor, level) {
 		return {
 			type: "simple",
 			symbol: {
 				type: "simple-marker",
 				color: color,
 				outline: null, // Remove outline
-				xoffset: offsetX, // Horizontal offset
-				yoffset: offsetY  // Vertical offset
+				// The offset grows with the size of the circle, so divide to keep the ring as wide as before
+				xoffset: offsetX / circleSizeFactor, // Horizontal offset
+				yoffset: offsetY / circleSizeFactor  // Vertical offset
 			},
 			visualVariables: [
 				{
@@ -252,31 +313,48 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 				{
 					type: "size",
 					valueExpression: "$view.scale",
-					stops: [
-						{ value: 36978595, size: 1.8 * sizeFactor },
-						{ value: 18489298, size: 3.6 * sizeFactor },
-						{ value: 9244649, size: 7.2 * sizeFactor },
-						{ value: 4622324, size: 14.4 * sizeFactor },
-						{ value: 2311162, size: 28.8 * sizeFactor },
-						{ value: 577791, size: 57.6 * sizeFactor }
-					]
+					stops: getSizeStops(level, sizeFactor * circleSizeFactor)
 				}
 			]
 		};
 	}
 
+	// The smallest hexagons and the original units arrive in tiles, so their layers start empty and are filled while the map moves
+	function getTiledLayerSource(geometryType, scoreFieldNames) {
+		return {
+			source: [],
+			objectIdField: "FID",
+			geometryType: geometryType,
+			spatialReference: { wkid: 4326 },
+			fields: [
+				{ name: "FID", type: "oid" },
+				{ name: "HexID", type: "string" },
+				{ name: "Name", type: "string" }, // Counties and tracts only
+				{ name: "Spacing", type: "double" }, // Counties and tracts only, see updateOriginalSpacing
+				...scoreFieldNames.map((name) => ({ name: name, type: "double" }))
+			]
+		};
+	}
+
 	// Function to create a layer with custom transparency, offset, blend mode, and bloom effect
-	function createFeatureLayer(transparency, offsetX, offsetY, scoreField, color) {
-		return new GeoJSONLayer({
+	function createFeatureLayer(transparency, offsetX, offsetY, scoreField, color, level) {
+		const isTiled = !["large", "medium"].includes(level);
+		const LayerClass = isTiled ? FeatureLayer : GeoJSONLayer;
+		return new LayerClass({
+			...(isTiled ? getTiledLayerSource("point", [scoreField]) : {}),
 			opacity: transparency, // Set transparency
 			blendMode: mapTheme.blendMode, // Set blend mode
 			effect: "bloom(0.8, 0.3px, 0.1)", // Add bloom effect
-			renderer: createPointRenderer(offsetX, offsetY, scoreField, color, 1)
+			renderer: createPointRenderer(offsetX, offsetY, scoreField, color, 1, level)
 		});
 	}
 
 	// Create 18 layers with different transparency, offsets, and colors
-	const layers = [];
+	const layers = []; // 1,000 sq mi
+	const mediumLayers = []; // 250 sq mi, shown when zoomed in
+	const smallLayers = []; // 62.5 sq mi, shown when zoomed in further
+	const originalLayers = { county: [], tract: [] }; // Counties and census tracts, shown instead of the hexagons
+	const refinedGlowShare = 0.5; // Zoomed in, the symbols fill more of the screen, so they glow less
 	const pointRendererFactories = []; // Rebuild each layer's renderer at a given symbol size
 	const radius = 10; // Radius for the circular arrangement
 	for (let i = 0; i < 18; i++) {
@@ -285,8 +363,13 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		const offsetY = radius * Math.sin(angle * (Math.PI / 180)) * 0.9;
 		const scoreField = `score${scoreFields[i]}`;
 		const color = colors[colorIndices[i]];
-		layers.push(createFeatureLayer(hazardLayerOpacity, offsetX, offsetY, scoreField, color));
-		pointRendererFactories.push((sizeFactor) => createPointRenderer(offsetX, offsetY, scoreField, color, sizeFactor));
+		layers.push(createFeatureLayer(hazardLayerOpacity, offsetX, offsetY, scoreField, color, "large"));
+		mediumLayers.push(createFeatureLayer(hazardLayerOpacity, offsetX, offsetY, scoreField, color, "medium"));
+		smallLayers.push(createFeatureLayer(hazardLayerOpacity, offsetX, offsetY, scoreField, color, "small"));
+		Object.entries(originalLayers).forEach(function ([level, levelLayers]) {
+			levelLayers.push(createFeatureLayer(hazardLayerOpacity, offsetX, offsetY, scoreField, color, level));
+		});
+		pointRendererFactories.push((sizeFactor, level) => createPointRenderer(offsetX, offsetY, scoreField, color, sizeFactor, level));
 	}
 
 	// All 18 layers use the same file: download it once, share it, and add the layers below the hexagons
@@ -305,14 +388,22 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		console.error("[data] Could not load the hazard symbols", error);
 	});
 
+	let mapUnits = "hexagon"; // Or "original": counties and census tracts
+	const isHazardVisible = layers.map(() => true);
+
 	function setLayerVisibilityByIndex(index, visible) {
-		const targetLayer = layers[index];
-		if (!targetLayer) {
+		if (!layers[index]) {
 			console.warn(`[layer-toggle] Invalid layer index "${index}"`);
 			return;
 		}
 
-		targetLayer.visible = visible;
+		isHazardVisible[index] = visible;
+		[layers, mediumLayers, smallLayers].forEach(function (levelLayers) {
+			levelLayers[index].visible = visible && mapUnits === "hexagon";
+		});
+		Object.values(originalLayers).forEach(function (levelLayers) {
+			levelLayers[index].visible = visible && mapUnits === "original";
+		});
 
 		const layerCheckbox = document.getElementById(`layerCheckbox${index}`);
 		if (layerCheckbox) {
@@ -320,18 +411,17 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		}
 	}
 
-	function toggleLayerVisibilityByName(layerName) {
-		const index = window.layerIndexByName?.get(layerName);
-		if (typeof index !== "number") {
-			console.warn(`[layer-toggle] Unknown layer name "${layerName}"`);
+	// For clicks in the legend: show only the given layers. If they are already shown alone, bring all layers back.
+	function toggleLayerVisibilityByName(...names) {
+		const indexes = names.map((name) => window.layerIndexByName?.get(name));
+		if (indexes.some((index) => typeof index !== "number")) {
+			console.warn(`[layer-toggle] Unknown layer name in "${names.join(", ")}"`);
 			return;
 		}
 
-		// Single-select mode for legend clicks: keep only one layer visible.
-		// Clicking the layer that is already shown alone brings all layers back.
-		const isShownAlone = layers.every((layer, currentIndex) => layer.visible === (currentIndex === index));
-		layers.forEach((_, currentIndex) => {
-			setLayerVisibilityByIndex(currentIndex, isShownAlone || currentIndex === index);
+		const areShownAlone = isHazardVisible.every((visible, index) => visible === indexes.includes(index));
+		layers.forEach(function (_, index) {
+			setLayerVisibilityByIndex(index, areShownAlone || indexes.includes(index));
 		});
 	}
 
@@ -341,11 +431,11 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	const hexFeatureLayerUrl = "data/hexagons.geojson";
 
 	// Create the hexagon layer with white border and no fill color
-	const hexFeatureLayer = new GeoJSONLayer({
-		url: hexFeatureLayerUrl,
+	const createHexLayer = (LayerClass, source, minScale) => new LayerClass({
+		...source,
 		outFields: ["*"], // The popup reads all score fields from the clicked hexagon
 		opacity: 0.01,
-		minScale: 18489298,
+		minScale: minScale,
 		effect: "bloom(1, 1px, 0.1)",
 		renderer: {
 			type: "simple",
@@ -360,20 +450,416 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		},
 		popupTemplate: hexPopupTemplate // Reference the popup template from script.js
 	});
+	const hexFeatureLayer = createHexLayer(GeoJSONLayer, { url: hexFeatureLayerUrl }, 18489298);
 
 	// Add the new layer to the map
 	map.add(hexFeatureLayer);
 
-	// Watch for scale changes and update opacity
-	view.watch("scale", function (newValue) {
-		if (newValue <= 4622324) {
-			hexFeatureLayer.opacity = 0.2;
-		} else if (newValue <= 9244649) {
-			hexFeatureLayer.opacity = 0.05;
-		} else {
-			hexFeatureLayer.opacity = 0.01;
+	// 250 sq mi: loaded the first time the map is zoomed in far enough, then switched by scale
+	const mediumLevelScale = 3300000; // Between zoom levels 6 and 7
+	const mediumHexLayer = createHexLayer(GeoJSONLayer, {}, mediumLevelScale);
+	let mediumLevelPromise;
+	let isMediumLevelReady = false;
+
+	function loadMediumLevel() {
+		mediumLevelPromise = mediumLevelPromise || fetch("data/hexagons_250.geojson").then(function (response) {
+			if (!response.ok) {
+				throw new Error(`hexagons_250.geojson: ${response.status}`);
+			}
+			return response.json();
+		}).then(async function (hexagons) {
+			const toUrl = (features) => URL.createObjectURL(new Blob([JSON.stringify({ type: "FeatureCollection", features: features })]));
+			mediumHexLayer.url = toUrl(hexagons.features);
+
+			// Each hazard layer gets the centers of the hexagons that have a score for it
+			mediumLayers.forEach(function (layer, index) {
+				const scoreField = `score${scoreFields[index]}`;
+				layer.url = toUrl(hexagons.features.filter((feature) => feature.properties[scoreField] > 0).map((feature) => ({
+					type: "Feature",
+					id: feature.id,
+					geometry: { type: "Point", coordinates: [feature.properties.lon, feature.properties.lat] },
+					properties: { [scoreField]: feature.properties[scoreField] }
+				})));
+				layer.minScale = mediumLevelScale;
+			});
+			await Promise.all([mediumHexLayer, ...mediumLayers].map((layer) => layer.load()));
+			map.addMany(mediumLayers, map.layers.indexOf(hexFeatureLayer));
+			map.add(mediumHexLayer, map.layers.indexOf(hexFeatureLayer) + 1);
+
+			// The county level stays on the map until the smaller hexagons are there to replace it
+			[...layers, hexFeatureLayer].forEach(function (layer) {
+				layer.maxScale = mediumLevelScale;
+			});
+			isMediumLevelReady = true;
+			updateLevel();
+			loadSmallLevel();
+		}).catch(function (error) {
+			mediumLevelPromise = undefined; // Try again on the next zoom
+			console.error("[data] Could not load the 250-sq-mi hexagons", error);
+		});
+		return mediumLevelPromise;
+	}
+
+	// Smallest hexagons: about 60,000 of them, stored in tiles of 3 by 3 degrees. Only the tiles in view are loaded.
+	const smallLevelScale = 1650000; // Between zoom levels 7 and 8
+	const tileDegrees = 3;
+	const allScoreFields = Array.from({ length: 19 }, (_, index) => `score${index}`);
+	const smallHexLayer = createHexLayer(FeatureLayer, getTiledLayerSource("polygon", allScoreFields), smallLevelScale);
+	let smallLayersPromise;
+	let isSmallLevelReady = false;
+	const smallTiles = {}; // Tile name -> promise
+
+	function fetchJson(url) {
+		return fetch(url).then(function (response) {
+			if (!response.ok) {
+				throw new Error(`${url}: ${response.status}`);
+			}
+			return response.json();
+		});
+	}
+
+	// Put the empty layers on the map and get the list of tiles that exist
+	function prepareSmallLayers() {
+		smallLayersPromise = smallLayersPromise || fetchJson("data/hexagons_62/index.json").then(async function (tileNames) {
+			smallLayers.forEach(function (layer) {
+				layer.minScale = smallLevelScale;
+			});
+			await Promise.all([smallHexLayer, ...smallLayers].map((layer) => layer.load()));
+			map.addMany(smallLayers, map.layers.indexOf(hexFeatureLayer));
+			map.add(smallHexLayer, map.layers.indexOf(mediumHexLayer) + 1);
+			return new Set(tileNames);
+		});
+		return smallLayersPromise;
+	}
+
+	// Tile format, one hexagon per row: [HexID, lon, lat, [6 corners as lon, lat, ...], [score1 to score18]]
+	function loadSmallTile(name) {
+		smallTiles[name] = smallTiles[name] || fetchJson(`data/hexagons_62/${name}.json`).then(function (hexagons) {
+			const wgs84 = { wkid: 4326 };
+			const pointGraphics = smallLayers.map(() => []);
+			const hexGraphics = hexagons.map(function ([id, lon, lat, corners, scores]) {
+				const attributes = { HexID: id, score0: scores.reduce((sum, score) => sum + score, 0) / scores.length };
+				scores.forEach((score, index) => { attributes[`score${index + 1}`] = score; });
+				scoreFields.forEach(function (number, index) {
+					if (scores[number - 1] > 0) {
+						pointGraphics[index].push(new Graphic({
+							geometry: { type: "point", x: lon, y: lat, spatialReference: wgs84 },
+							attributes: { HexID: id, [`score${number}`]: scores[number - 1] }
+						}));
+					}
+				});
+				const ring = [];
+				for (let i = 0; i < corners.length; i += 2) {
+					ring.push([corners[i], corners[i + 1]]);
+				}
+				ring.push(ring[0]);
+				ring.reverse(); // Clockwise, as ArcGIS expects for outer rings
+				return new Graphic({ geometry: { type: "polygon", rings: [ring], spatialReference: wgs84 }, attributes: attributes });
+			});
+			return Promise.all([
+				smallHexLayer.applyEdits({ addFeatures: hexGraphics }),
+				...smallLayers.map((layer, index) => pointGraphics[index].length > 0 && layer.applyEdits({ addFeatures: pointGraphics[index] }))
+			]);
+		}).catch(function (error) {
+			delete smallTiles[name]; // Try again the next time it comes into view
+			throw error;
+		});
+		return smallTiles[name];
+	}
+
+	// Names of the tiles in and just around the view
+	function getVisibleTiles(tileNames, degrees) {
+		// The extent of the view ignores its rotation, so make it large enough for the turned map
+		const angle = view.rotation * Math.PI / 180;
+		const [sine, cosine] = [Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle))];
+		const ratio = view.width / view.height;
+		const growth = Math.max(cosine + sine / ratio, cosine + sine * ratio);
+		const extent = webMercatorUtils.webMercatorToGeographic(view.extent.clone().expand(1.3 * growth));
+		const visibleTiles = [];
+		for (let x = Math.floor(extent.xmin / degrees); x <= Math.floor(extent.xmax / degrees); x++) {
+			for (let y = Math.floor(extent.ymin / degrees); y <= Math.floor(extent.ymax / degrees); y++) {
+				if (tileNames.has(`${x}_${y}`)) {
+					visibleTiles.push(`${x}_${y}`);
+				}
+			}
+		}
+		return visibleTiles;
+	}
+
+	function loadSmallLevel() {
+		if (mapUnits !== "hexagon" || view.scale >= smallLevelScale || !isMediumLevelReady) {
+			return;
+		}
+		prepareSmallLayers().then(function (tileNames) {
+			return Promise.all(getVisibleTiles(tileNames, tileDegrees).map(loadSmallTile));
+		}).then(function () {
+			if (!isSmallLevelReady) {
+				// The level above stays on the map until these hexagons are there to replace it
+				[...mediumLayers, mediumHexLayer].forEach(function (layer) {
+					layer.maxScale = smallLevelScale;
+				});
+				isSmallLevelReady = true;
+			}
+			updateLevel();
+		}).catch(function (error) {
+			console.error("[data] Could not load the smallest hexagons", error);
+		});
+	}
+	view.watch("stationary", function (isStationary) {
+		if (isStationary) {
+			loadSmallLevel();
 		}
 	});
+
+	// Original units: the counties, and from the same scale as the smallest hexagons the census tracts
+	const createOriginalAreaLayer = (minScale) => createHexLayer(FeatureLayer, getTiledLayerSource("polygon", allScoreFields), minScale);
+	const areaLayers = {
+		large: hexFeatureLayer,
+		medium: mediumHexLayer,
+		small: smallHexLayer,
+		county: createOriginalAreaLayer(18489298),
+		tract: createOriginalAreaLayer(smallLevelScale)
+	};
+	originalLayers.tract.forEach(function (layer) {
+		layer.minScale = smallLevelScale;
+	});
+	const originalRows = { county: [], tract: [] }; // Everything loaded so far
+	const originalPromises = {}; // Level -> promise that its layers are on the map
+	const tractTiles = {}; // Tile name -> promise
+	const tractTileDegrees = 2;
+	let isTractLevelReady = false;
+
+	function addOriginalLayers(level) {
+		originalPromises[level] = originalPromises[level] || Promise.all([areaLayers[level], ...originalLayers[level]].map((layer) => layer.load())).then(function () {
+			map.addMany(originalLayers[level], map.layers.indexOf(hexFeatureLayer));
+			map.add(areaLayers[level], map.layers.indexOf(hexFeatureLayer) + 1);
+		});
+		return originalPromises[level];
+	}
+
+	// Row format: [ID, county name, lon, lat, spacing, [rings], [score1 to score18, null if not rated]]
+	function addOriginalUnits(level, rows) {
+		const areaGraphics = rows.map(function ([id, countyName, , , , rings, scores]) {
+			const tractNumber = level === "tract" ? `Census Tract ${Number(id.slice(5)) / 100}, ` : "";
+			const attributes = { HexID: `${level}_${id}`, Name: tractNumber + countyName, score0: scores.reduce((sum, score) => sum + score, 0) / scores.length };
+			scores.forEach((score, index) => { attributes[`score${index + 1}`] = score; });
+			return new Graphic({
+				geometry: { type: "polygon", rings: rings.map(toClosedRing), spatialReference: { wkid: 4326 } },
+				attributes: attributes
+			});
+		});
+		originalRows[level].push(...rows.map((row) => ({ lon: row[2], lat: row[3], spacing: row[4], scores: row[6], isOnMap: false })));
+		return areaLayers[level].applyEdits({ addFeatures: areaGraphics });
+	}
+
+	// A ring is its first corner in 1/10,000 degree, then the steps from corner to corner
+	function toClosedRing(steps) {
+		const ring = [];
+		let x = 0;
+		let y = 0;
+		for (let i = 0; i < steps.length; i += 2) {
+			x += steps[i];
+			y += steps[i + 1];
+			ring.push([x / 10000, y / 10000]);
+		}
+		ring.push(ring[0]);
+		return ring;
+	}
+
+	// Leave out symbols that would overlap. Every unit comes with a spacing in km: the units with a spacing
+	// of at least s are never closer to each other than s (see scripts/build_scores.py).
+	function updateOriginalSpacing(level) {
+		const stops = getSizeStops(level, Number(document.getElementById("symbolSizeSlider").value) / 100);
+		const upperIndex = stops.findIndex((stop) => view.scale >= stop.value);
+		let size = stops[stops.length - 1].size;
+		if (upperIndex === 0) {
+			size = stops[0].size;
+		} else if (upperIndex > 0) {
+			const [before, after] = [stops[upperIndex - 1], stops[upperIndex]];
+			size = after.size + (before.size - after.size) * (view.scale - after.value) / (before.value - after.value);
+		}
+		// The ring of circles is 1.5 times as wide as a circle of default size, plus one circle; points to pixels
+		const symbolWidth = size * (1.5 + circleSizeFactor) * 96 / 72;
+		const minSpacing = Number((symbolWidth * view.resolution / 1000).toFixed(3));
+
+		// Only the units that are shown at this scale are handed to the 18 layers
+		const newRows = originalRows[level].filter((row) => !row.isOnMap && row.spacing >= minSpacing);
+		newRows.forEach((row) => { row.isOnMap = true; });
+		return Promise.all(originalLayers[level].map(function (layer, index) {
+			const number = scoreFields[index];
+			layer.definitionExpression = `Spacing >= ${minSpacing}`;
+			const graphics = newRows.filter((row) => row.scores[number - 1] > 0).map((row) => new Graphic({
+				geometry: { type: "point", x: row.lon, y: row.lat, spatialReference: { wkid: 4326 } },
+				attributes: { Spacing: row.spacing, [`score${number}`]: row.scores[number - 1] }
+			}));
+			return graphics.length > 0 && layer.applyEdits({ addFeatures: graphics });
+		}));
+	}
+
+	let countiesPromise;
+	function loadOriginalCounties() {
+		countiesPromise = countiesPromise || Promise.all([fetchJson("data/counties.json"), addOriginalLayers("county")])
+			.then(([rows]) => addOriginalUnits("county", rows))
+			.catch(function (error) {
+				countiesPromise = undefined; // Try again on the next move
+				throw error;
+			});
+		return countiesPromise;
+	}
+
+	let tractIndexPromise;
+	function loadOriginalTracts() {
+		tractIndexPromise = tractIndexPromise || fetchJson("data/tracts/index.json").then((names) => new Set(names)).catch(function (error) {
+			tractIndexPromise = undefined;
+			throw error;
+		});
+		return Promise.all([tractIndexPromise, addOriginalLayers("tract")]).then(function ([tileNames]) {
+			return Promise.all(getVisibleTiles(tileNames, tractTileDegrees).map(function (name) {
+				tractTiles[name] = tractTiles[name] || fetchJson(`data/tracts/${name}.json`)
+					.then((rows) => addOriginalUnits("tract", rows))
+					.catch(function (error) {
+						delete tractTiles[name]; // Try again the next time it comes into view
+						throw error;
+					});
+				return tractTiles[name];
+			}));
+		});
+	}
+
+	// Bring the original units up to date with the part of the map in view
+	async function updateOriginalUnits() {
+		if (mapUnits !== "original") {
+			return;
+		}
+		try {
+			await loadOriginalCounties();
+			await updateOriginalSpacing("county");
+			if (view.scale < smallLevelScale) {
+				await loadOriginalTracts();
+				await updateOriginalSpacing("tract");
+				if (!isTractLevelReady) {
+					// The counties stay on the map until the tracts are there to replace them
+					[...originalLayers.county, areaLayers.county].forEach(function (layer) {
+						layer.maxScale = smallLevelScale;
+					});
+					isTractLevelReady = true;
+				}
+			}
+			updateLevel();
+		} catch (error) {
+			console.error("[data] Could not load the counties or census tracts", error);
+		}
+	}
+	view.watch("stationary", function (isStationary) {
+		if (isStationary) {
+			updateOriginalUnits();
+		}
+	});
+
+	function setMapUnits(units) {
+		mapUnits = units;
+		isAutomaticSwitch = false;
+		tractNotice.hidden = true; // Only true while the tracts are shown; it returns the next time unless it was closed
+		document.querySelector("label[for='unitBorderOpacitySlider']").textContent = units === "original" ? "County/tract borders" : "Hexagon borders";
+		unitsSwitch.querySelectorAll("button").forEach(function (option) {
+			option.setAttribute("aria-pressed", String(option.dataset.units === units));
+		});
+		isHazardVisible.forEach((visible, index) => setLayerVisibilityByIndex(index, visible));
+		Object.entries(areaLayers).forEach(function ([level, layer]) {
+			layer.visible = (level in originalLayers) === (units === "original");
+		});
+		closeHexPopup();
+		updateLevel();
+		updateOriginalUnits();
+		loadSmallLevel();
+	}
+	unitsSwitch.querySelectorAll("button").forEach(function (option) {
+		option.addEventListener("click", function () {
+			setMapUnits(option.dataset.units);
+			if (mapUnits === "hexagon" && view.zoom > maxHexagonZoom) {
+				isZoomingOutToHexagons = true;
+				view.goTo({ zoom: maxHexagonZoom }).catch(function () { }).then(function () {
+					isZoomingOutToHexagons = false;
+					updateAutomaticUnits(); // In case the user stopped the animation
+				});
+			}
+		});
+	});
+
+	// Beyond this zoom level a hexagon would fill the screen, so the map changes to census tracts by itself,
+	// and back to hexagons when zoomed out. A choice made with the switch in Map Settings stays.
+	const maxHexagonZoom = 10;
+	let isAutomaticSwitch = false;
+	let isZoomingOutToHexagons = false;
+
+	function updateAutomaticUnits() {
+		const isTooClose = view.zoom > maxHexagonZoom + 0.1; // Zoom levels are not exact after an animation
+		if (isTooClose && mapUnits === "hexagon" && !isZoomingOutToHexagons) {
+			setMapUnits("original");
+			isAutomaticSwitch = true;
+			showTractNotice();
+		} else if (!isTooClose && isAutomaticSwitch) {
+			setMapUnits("hexagon");
+		}
+	}
+	view.watch("zoom", updateAutomaticUnits);
+
+	// Once closed, the notice stays away until the page is loaded again
+	let isTractNoticeClosed = false;
+	function showTractNotice() {
+		tractNotice.hidden = isTractNoticeClosed;
+	}
+	tractNoticeButton.addEventListener("click", function () {
+		isTractNoticeClosed = true;
+		tractNotice.hidden = true;
+	});
+	view.ui.add(tractNotice, "manual");
+
+	let currentLevel = "large";
+	function setCurrentLevel(level) {
+		if (level !== currentLevel) {
+			currentLevel = level;
+			setLevelNote(level);
+			closeHexPopup(); // Its area is not on the map any more
+		}
+	}
+
+	function updateLevel() {
+		if (mapUnits === "original") {
+			setCurrentLevel(view.scale < smallLevelScale && isTractLevelReady ? "tract" : "county");
+			return;
+		}
+		const isZoomedIn = view.scale < mediumLevelScale;
+		if (isZoomedIn) {
+			loadMediumLevel();
+		}
+		let level = isZoomedIn && isMediumLevelReady ? "medium" : "large";
+		if (view.scale < smallLevelScale && isSmallLevelReady) {
+			level = "small";
+		}
+		setCurrentLevel(level);
+	}
+	view.watch("scale", updateLevel);
+
+	// Borders of the hexagons, counties and tracts fade when zoomed out, where they would cover the symbols.
+	// The default of 20% becomes 5% and then 1%, or 45% among the streets, but 100% stays 100% at every scale.
+	let unitBorderOpacity = 0.2;
+	function updateUnitBorders() {
+		const exponent = view.scale <= 200000 ? 0.5
+			: view.scale <= 4622324 ? 1
+			: view.scale <= 9244649 ? 1.86 : 2.86;
+		const opacity = Math.max(0.002, Math.pow(unitBorderOpacity, exponent)); // Never 0, so that clicks still find the area
+		Object.values(areaLayers).forEach(function (layer) {
+			layer.opacity = opacity;
+		});
+	}
+
+	function applyUnitBorderOpacity(percent) {
+		unitBorderOpacity = percent / 100;
+		updateUnitBorders();
+	}
+
+	view.watch("scale", updateUnitBorders);
 
 	const stateFeatureLayerUrl = "data/states.geojson";
 
@@ -398,6 +884,14 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	map.add(stateFeatureLayer);
 
 	// Light theme: a soft halo in each layer's own color, wider as the symbols grow with the zoom level
+	function forEachHazardLayer(callback) {
+		layers.forEach((layer, index) => callback(layer, index, 1));
+		mediumLayers.forEach((layer, index) => callback(layer, index, refinedGlowShare));
+		smallLayers.forEach((layer, index) => callback(layer, index, refinedGlowShare));
+		originalLayers.county.forEach((layer, index) => callback(layer, index, 1));
+		originalLayers.tract.forEach((layer, index) => callback(layer, index, refinedGlowShare));
+	}
+
 	function applyInkBleed(percent) {
 		const strength = percent / 100;
 		const haloStops = [
@@ -408,14 +902,16 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 			{ scale: 2311162, radius: 12 }
 		];
 
-		layers.forEach(function (layer, index) {
+		forEachHazardLayer(function (layer, index, glowShare) {
 			const color = colors[colorIndices[index]];
 			layer.effect = strength === 0 ? null : haloStops.map(function (stop) {
-				const halo = `drop-shadow(0px, 0px, ${(stop.radius * strength).toFixed(2)}px, ${color})`;
+				const halo = `drop-shadow(0px, 0px, ${(stop.radius * strength * glowShare).toFixed(2)}px, ${color})`;
 				return { scale: stop.scale, value: halo };
 			});
 		});
-		hexFeatureLayer.effect = null;
+		Object.values(areaLayers).forEach(function (layer) {
+			layer.effect = null;
+		});
 	}
 
 	function applyGlowIntensity(percent) {
@@ -425,24 +921,33 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		}
 
 		const normalized = Math.max(0, Math.min(1.2, percent / 100));
-		const pointBloom = normalized.toFixed(2);
 		const hexBloom = (0.25 + normalized * 0.95).toFixed(2);
 
-		layers.forEach(function (layer) {
-			layer.effect = `bloom(${pointBloom}, 0.3px, 0.1)`;
+		forEachHazardLayer(function (layer, index, glowShare) {
+			layer.effect = `bloom(${(normalized * glowShare).toFixed(2)}, 0.3px, 0.1)`;
 		});
 
-		hexFeatureLayer.effect = `bloom(${hexBloom}, 1px, 0.1)`;
+		Object.values(areaLayers).forEach(function (layer) {
+			layer.effect = `bloom(${hexBloom}, 1px, 0.1)`;
+		});
 		view.environment.bloomEnabled = normalized > 0;
 	}
 
-	// Symbol size, score boost and low-score opacity all live in the renderers
+	// Symbol size, circle size, score boost and low-score opacity all live in the renderers
 	function updatePointRenderers() {
 		const getValue = (id) => Number(document.getElementById(`${id}Slider`).value);
 		setScoreOpacityScale(getValue("lowScoreOpacity"), getValue("scoreBoost"));
-		layers.forEach(function (layer, index) {
-			layer.renderer = pointRendererFactories[index](getValue("symbolSize") / 100);
+		setCircleSize(getValue("circleSize") / 100);
+		const sizeFactor = getValue("symbolSize") / 100;
+		pointRendererFactories.forEach(function (createRenderer, index) {
+			layers[index].renderer = createRenderer(sizeFactor, "large");
+			mediumLayers[index].renderer = createRenderer(sizeFactor, "medium");
+			smallLayers[index].renderer = createRenderer(sizeFactor, "small");
+			Object.entries(originalLayers).forEach(function ([level, levelLayers]) {
+				levelLayers[index].renderer = createRenderer(sizeFactor, level);
+			});
 		});
+		updateOriginalUnits(); // Larger symbols leave room for fewer of them
 	}
 
 	// Place names are drawn by the basemap's reference layers
@@ -508,9 +1013,12 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 
 	connectSettingSlider("glow", applyGlowIntensity);
 	connectSettingSlider("symbolSize", updatePointRenderers, 150); // Redraws all 18 layers
+	connectSettingSlider("circleSize", updatePointRenderers, 150);
 	connectSettingSlider("scoreBoost", updatePointRenderers, 150);
 	connectSettingSlider("lowScoreOpacity", updatePointRenderers, 150);
 	connectSettingSlider("labelOpacity", applyLabelOpacity);
+	connectSettingSlider("unitBorderOpacity", applyUnitBorderOpacity);
+	applyUnitBorderOpacity(Number(document.getElementById("unitBorderOpacitySlider").value));
 	connectSettingSlider("borderOpacity", applyBorderOpacity);
 	applyBorderOpacity(Number(document.getElementById("borderOpacitySlider").value));
 	const glowSlider = document.getElementById("glowSlider");
@@ -525,10 +1033,10 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 
 		map.basemap = mapTheme.basemap;
 		legendImage.src = mapTheme.legendImage;
-		layers.forEach(function (layer) {
+		forEachHazardLayer(function (layer) {
 			layer.blendMode = mapTheme.blendMode;
 		});
-		updateOutline(hexFeatureLayer, { color: mapTheme.hexOutline });
+		Object.values(areaLayers).forEach((layer) => updateOutline(layer, { color: mapTheme.hexOutline }));
 		updateOutline(stateFeatureLayer, { color: mapTheme.stateOutline });
 
 		// Bring the slider settings over to the new theme
@@ -578,7 +1086,8 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	homeButton.addEventListener("click", function () {
 		view.goTo({
 			center: [-97, 38], // Default center
-			zoom: 4 // Default zoom level
+			zoom: 4, // Default zoom level
+			rotation: 0 // North up
 		});
 	});
 
@@ -636,7 +1145,8 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	}
 
 	function getVisiblePanels() {
-		return exportPanelSelectors
+		// A map that is not north-up needs the compass in the image
+		return [...exportPanelSelectors, ...(view.rotation ? ["#compassFace"] : [])]
 			.map((selector) => document.querySelector(selector))
 			.filter((element) => element && element.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
 	}
@@ -694,7 +1204,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 		// Credit line below the map, shrunk if the window is narrow
 		context.fillStyle = mapTheme.exportFooter;
 		context.fillRect(0, mapCanvas.height, canvas.width, footerHeight);
-		const credits = "United States of Rising Hazards  |  Map: Atlas Guo, CartoGuophy.com  |  Data: FEMA National Risk Index  |  Basemap: Esri and its data providers";
+		const credits = "United States of Rising Hazards  |  Map: Atlas Guo, CartoGuophy.com  |  Data: FEMA National Risk Index, Dec 2025  |  Basemap: Esri and its data providers";
 		context.font = `500 ${11 * pixelScale}px ${getComputedStyle(document.body).fontFamily}`;
 		context.fillStyle = mapTheme.exportText;
 		context.textBaseline = "middle";
@@ -773,7 +1283,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/wid
 	layerPanelContent.appendChild(buttonContainer);
 
 	// Recalculate expanded panel width after content is fully rendered.
-	if (typeof refreshLayerPanelExpandedWidth === "function") {
-		refreshLayerPanelExpandedWidth();
-	}
+	refreshLayerPanelExpandedWidth();
+	fitLayerPanel();
 });
