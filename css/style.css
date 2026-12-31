@@ -2,6 +2,7 @@
 	--explore-solid: #424242;
 	--slider-thumb: #eeeeee;
 	--hazard-blend: lighten;
+	--scale-ink: 245, 245, 245; /* Opacity bar in the legend */
 	--font-ui: "Avenir Next", "Avenir", "Segoe UI", sans-serif;
 	--text-primary: #f5f5f5;
 	--text-muted: #bebebe;
@@ -55,6 +56,7 @@
 	--explore-solid: #e6e6e6;
 	--slider-thumb: #444444;
 	--hazard-blend: multiply;
+	--scale-ink: 34, 34, 34;
 	--text-primary: #222222;
 	--text-muted: #595959;
 	--accent: #333333;
@@ -96,9 +98,17 @@
 	text-shadow: none;
 }
 
-/* Color spreads outward instead of glowing, like the symbols on the light map */
-:root[data-theme="light"] .hex-flower-petals {
+/* Every circle glows by itself, like the layers on the map; in the light theme its color spreads outward instead */
+.hex-flower .hex-petal {
+	filter: url("#hexFlowerBloom");
+}
+
+:root[data-theme="light"] .hex-flower .hex-petal {
 	filter: url("#hexFlowerInkBleed");
+}
+
+:root.has-no-glow .hex-petal {
+	filter: none !important;
 }
 
 html,
@@ -262,48 +272,90 @@ body,
 	border-top: none;
 }
 
-#legendContent img {
-	width: 100%;
-	border-radius: var(--radius-md);
-	display: block;
-}
-
-.legend-image-wrapper {
+/* Everything inside is placed in % and sized by the width of the wheel area, so the legend keeps its proportions */
+#legendWheel {
 	position: relative;
 	width: 100%;
+	aspect-ratio: 436 / 194;
+	container-type: inline-size;
 }
 
-.legend-hotspot-layer {
+#legendWheel svg {
 	position: absolute;
 	inset: 0;
-	z-index: 2;
-	pointer-events: none;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
 }
 
-.legend-hotspot {
+.legend-line {
+	stroke: var(--text-muted);
+	stroke-width: 0.8;
+}
+
+.legend-label {
 	position: absolute;
-	border: 1px solid transparent;
+	transform: translate(-1cqw, -50%);
+	margin: 0;
+	padding: 0.35cqw 1cqw;
+	border: none;
 	border-radius: var(--radius-sm);
 	background: transparent;
-	padding: 0;
-	margin: 0;
-	min-height: 18px;
+	font: 700 2.5cqw/1.15 var(--font-ui);
+	white-space: pre;
 	cursor: pointer;
-	pointer-events: auto;
 	touch-action: manipulation;
-	transition: border-color 0.16s ease, background-color 0.16s ease;
+	transition: background-color 0.16s ease, opacity 0.16s ease;
 }
 
-.legend-hotspot:hover {
-	border-color: var(--hover-line);
-	background: var(--hover-fill);
+.legend-label.is-left {
+	transform: translate(calc(-100% + 1cqw), -50%);
 }
 
-.legend-hotspot:focus-visible {
+.legend-label.legend-category {
+	transform: translate(-50%, -50%);
+	font-size: 2.8cqw;
+	text-align: center;
+	text-transform: uppercase;
+	color: var(--dark-theme-color);
+}
+
+:root[data-theme="light"] .legend-label.legend-category {
+	color: var(--light-theme-color);
+}
+
+/* Off on the map */
+.legend-label.is-off:not(:hover, :focus-visible) {
+	opacity: 0.35;
+}
+
+.legend-label:hover {
+	background: var(--hover-fill-2);
+	box-shadow: 0 0 0 1px var(--hover-line);
+}
+
+.legend-label:focus-visible {
 	outline: 2px solid var(--focus-line-2);
 	outline-offset: 1px;
-	border-color: var(--focus-line);
 	background: var(--hover-fill-2);
+}
+
+/* How opaque each score is drawn */
+#legendScale {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	margin-top: 4px;
+	color: var(--text-muted);
+	font: 600 var(--text-xs)/1.3 var(--font-ui);
+}
+
+#legendScaleBar {
+	width: 46%;
+	height: 10px;
+	border-radius: 5px;
+	box-shadow: 0 0 0 1px var(--line);
 }
 
 #infoDialog {

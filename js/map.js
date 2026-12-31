@@ -7,7 +7,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 	const mapThemes = {
 		dark: {
 			basemap: "dark-gray",
-			legendImage: "img/legend.png",
 			exportFooter: "#141414",
 			exportText: "#f5f5f5",
 			blendMode: "lighten",
@@ -17,7 +16,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		},
 		light: {
 			basemap: "gray",
-			legendImage: "img/legend-light.png", // Darker category titles
 			exportFooter: "#ffffff",
 			exportText: "#222222",
 			blendMode: "multiply",
@@ -451,6 +449,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		if (layerCheckbox) {
 			layerCheckbox.checked = visible;
 		}
+		setLegendHazardVisible(index, visible);
 	}
 
 	// For clicks in the legend: show only the given layers. If they are already shown alone, bring all layers back.
@@ -870,6 +869,8 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		if (level !== currentLevel) {
 			currentLevel = level;
 			setLevelNote(level);
+			glowShare = ["large", "county"].includes(level) ? 1 : refinedGlowShare;
+			updateSymbolStyle(); // The pop-up glows like the symbols of this level
 			closeHexPopup(); // Its area is not on the map any more
 		}
 	}
@@ -986,8 +987,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 	// Symbol size, circle size, score boost and low-score opacity all live in the renderers
 	function updatePointRenderers() {
 		const getValue = (id) => Number(document.getElementById(`${id}Slider`).value);
-		setScoreOpacityScale(getValue("lowScoreOpacity"), getValue("scoreBoost"));
-		setCircleSize(getValue("circleSize") / 100);
 		const sizeFactor = getValue("symbolSize") / 100;
 		pointRendererFactories.forEach(function (createRenderer, index) {
 			layers[index].renderer = createRenderer(sizeFactor, "large");
@@ -1061,6 +1060,11 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		});
 	}
 
+	// The legend and an open pop-up follow these sliders at once; the 18 layers are redrawn a moment later
+	["symbolSize", "circleSize", "glow", "scoreBoost", "lowScoreOpacity"].forEach(function (id) {
+		document.getElementById(`${id}Slider`).addEventListener("input", updateSymbolStyle);
+	});
+	updateSymbolStyle();
 	connectSettingSlider("glow", applyGlowIntensity);
 	connectSettingSlider("symbolSize", updatePointRenderers, 150); // Redraws all 18 layers
 	connectSettingSlider("circleSize", updatePointRenderers, 150);
@@ -1082,7 +1086,6 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		});
 
 		map.basemap = mapTheme.basemap;
-		legendImage.src = mapTheme.legendImage;
 		forEachHazardLayer(function (layer) {
 			layer.blendMode = mapTheme.blendMode;
 		});
@@ -1093,6 +1096,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		applyLabelOpacity(Number(document.getElementById("labelOpacitySlider").value));
 		applyGlowIntensity(Number(glowSlider.value));
 		document.querySelector("label[for='glowSlider']").textContent = mapTheme.glowName;
+		updateSymbolStyle();
 	}
 
 	themeSwitch.querySelectorAll("button").forEach(function (option) {
@@ -1210,16 +1214,21 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		// Capture the panels first, together with their position
 		const panels = [];
 		const localFonts = getPanelFonts();
-		for (const element of getVisiblePanels()) {
-			const rect = element.getBoundingClientRect();
-			panels.push({
-				x: (rect.left - viewRect.left) * pixelScale,
-				y: (rect.top - viewRect.top) * pixelScale,
-				width: rect.width * pixelScale,
-				height: rect.height * pixelScale,
-				radius: (parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0) * pixelScale,
-				image: await snapdom.toCanvas(element, { scale: pixelScale, dpr: 1, embedFonts: true, localFonts: localFonts })
-			});
+		setFlowerStylesInline(true);
+		try {
+			for (const element of getVisiblePanels()) {
+				const rect = element.getBoundingClientRect();
+				panels.push({
+					x: (rect.left - viewRect.left) * pixelScale,
+					y: (rect.top - viewRect.top) * pixelScale,
+					width: rect.width * pixelScale,
+					height: rect.height * pixelScale,
+					radius: (parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0) * pixelScale,
+					image: await snapdom.toCanvas(element, { scale: pixelScale, dpr: 1, embedFonts: true, localFonts: localFonts })
+				});
+			}
+		} finally {
+			setFlowerStylesInline(false);
 		}
 
 		const screenshot = await view.takeScreenshot({

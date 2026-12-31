@@ -51,8 +51,48 @@ function setCircleSize(factor) {
 	document.querySelectorAll(".hex-petal").forEach((petal) => petal.setAttribute("r", flowerCircleRadius * factor));
 }
 
-// Opacity scale of the hazard symbols, shared by the map layers and the popup
-const hazardLayerOpacity = 0.8;
+// Glow of the flower in the pop-up; the legend has none. As on the map, every circle glows by itself before the circles
+// blend: soft light around it (dark theme) or its color spreading like ink (light theme). The widths and strengths
+// below were fitted to pixels of the real symbols on the map.
+let flowerGlow = 0.5; // Set by the Glow slider, 0 to 1.2
+const glowLights = [ // Blur in the units of the flower, and strength at a glow of 1
+	{ blur: 1.5, strength: 0.95 },
+	{ blur: 5, strength: 0.45 },
+	{ blur: 12, strength: 0.76 }
+];
+const inkBleedBlur = 1.2; // At a glow of 1
+
+function getFlowerFilters() {
+	const region = 'x="-300%" y="-300%" width="700%" height="700%" color-interpolation-filters="sRGB"';
+	const lights = glowLights.map(({ blur, strength }, index) =>
+		`<feGaussianBlur in="SourceGraphic" stdDeviation="${blur}" result="light${index}" />
+		<feComposite class="flower-light" data-strength="${strength}" in="${index ? `sum${index - 1}` : "SourceGraphic"}" in2="light${index}" operator="arithmetic" k2="1" k3="${strength * flowerGlow}" result="sum${index}" />`);
+	return `<filter id="hexFlowerBloom" ${region}>${lights.join("")}</filter>
+	<filter id="hexFlowerInkBleed" ${region}>
+		<feGaussianBlur class="flower-halo" in="SourceGraphic" stdDeviation="${inkBleedBlur * flowerGlow}" result="halo" />
+		<feMerge><feMergeNode in="halo" /><feMergeNode in="SourceGraphic" /></feMerge>
+	</filter>`;
+}
+
+// SnapDOM only sees blend modes and filters that are written on the elements themselves, so write them there
+// while the image is made
+function setFlowerStylesInline(isInline) {
+	document.querySelectorAll(".hex-petal").forEach(function (element) {
+		const { mixBlendMode, filter } = getComputedStyle(element);
+		element.style.mixBlendMode = isInline ? mixBlendMode : "";
+		element.style.filter = isInline ? filter : "";
+	});
+}
+
+function setFlowerGlow(strength) {
+	flowerGlow = strength;
+	document.documentElement.classList.toggle("has-no-glow", strength === 0);
+	document.querySelectorAll(".flower-light").forEach((light) => light.setAttribute("k3", light.dataset.strength * strength));
+	document.querySelectorAll(".flower-halo").forEach((halo) => halo.setAttribute("stdDeviation", inkBleedBlur * strength));
+}
+
+// Opacity scale of the hazard symbols, shared by the map layers, the popup and the legend
+const hazardLayerOpacity = 0.8; // Applied to each circle after its glow
 const defaultScoreOpacityStops = [
 	{ value: 0, opacity: 0.01 },
 	{ value: 70, opacity: 0.05 },
@@ -78,7 +118,7 @@ function setScoreOpacityScale(lowScorePercent, boost) {
 }
 
 function getPetalOpacity(score) {
-	return (getScoreOpacity(score) * hazardLayerOpacity).toFixed(4);
+	return getScoreOpacity(score).toFixed(4);
 }
 
 // Read the scale at any score, in a straight line between stops as the map does
@@ -99,6 +139,7 @@ function createFlowerCircle(index, attributes) {
 		cx: (flowerCircleOffset * Math.cos(angle)).toFixed(3),
 		cy: (-flowerCircleOffset * Math.sin(angle)).toFixed(3),
 		r: flowerCircleRadius * circleSizeFactor,
+		opacity: hazardLayerOpacity,
 		...attributes
 	});
 }
@@ -131,16 +172,8 @@ function createHexPopupContent(event) {
 		role: "img",
 		"aria-label": "Hazard scores drawn like the map symbol: higher scores are more opaque"
 	});
-	// Soft glow (dark theme) or ink bleed (light theme), similar to the map
-	flower.innerHTML = `<filter id="hexFlowerBloom" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
-		<feGaussianBlur in="SourceGraphic" stdDeviation="0.8" result="glow" />
-		<feComposite in="SourceGraphic" in2="glow" operator="arithmetic" k2="1" k3="0.5" />
-	</filter>
-	<filter id="hexFlowerInkBleed" x="-20%" y="-20%" width="140%" height="140%" color-interpolation-filters="sRGB">
-		<feGaussianBlur in="SourceGraphic" stdDeviation="1" result="halo" />
-		<feMerge><feMergeNode in="halo" /><feMergeNode in="SourceGraphic" /></feMerge>
-	</filter>`;
-	const petals = createSvgElement("g", { class: "hex-flower-petals", filter: "url(#hexFlowerBloom)" });
+	flower.innerHTML = getFlowerFilters();
+	const petals = createSvgElement("g", { class: "hex-flower-petals" });
 	// Highest scores go last so that the visible circles are the ones reached by the pointer
 	[...ranked].reverse().forEach(function (hazard) {
 		petals.appendChild(createFlowerCircle(hazard.index, {
@@ -275,22 +308,19 @@ legendContainer.appendChild(legendHeader);
 
 const legendContent = document.createElement("div");
 legendContent.id = "legendContent";
-const legendImageWrapper = document.createElement("div");
-legendImageWrapper.className = "legend-image-wrapper";
-const legendImage = document.createElement("img");
-legendImage.src = "img/legend.png";
-legendImage.alt = "Legend for 18 hazard layers";
-const legendHotspotLayer = document.createElement("div");
-legendHotspotLayer.className = "legend-hotspot-layer";
-legendImageWrapper.appendChild(legendImage);
-legendImageWrapper.appendChild(legendHotspotLayer);
-legendContent.appendChild(legendImageWrapper);
+const legendWheel = document.createElement("div"); // Filled by renderLegend
+legendWheel.id = "legendWheel";
+const legendScale = document.createElement("div");
+legendScale.id = "legendScale";
+legendScale.title = "Opacity of a circle for each score. Higher scores are more opaque";
+legendScale.innerHTML = "<span>Score 0</span><span id='legendScaleBar'></span><span>100</span>";
+legendContent.append(legendWheel, legendScale);
 legendContainer.appendChild(legendContent);
 
 function setLegendExpandedState(isExpanded) {
 	legendContent.style.display = isExpanded ? "block" : "none";
 	legendContainer.style.maxHeight = isExpanded ? "520px" : "60px";
-	legendContainer.style.width = isExpanded ? "420px" : "270px";
+	legendContainer.style.width = isExpanded ? "440px" : "270px";
 	toggleButton.innerHTML = `<i class='fas fa-chevron-${isExpanded ? "down" : "up"}'></i>`;
 }
 
@@ -435,128 +465,138 @@ const layerNames = [
 const layerIndexByName = new Map(layerNames.map((name, index) => [name, index]));
 window.layerIndexByName = layerIndexByName;
 
-const legendHotspots = [
-	{ layerName: "Hail", xPct: 42.3, yPct: 18.9, wPct: 7.7, hPct: 6.1 },
-	{ layerName: "Lightning", xPct: 50, yPct: 18.9, wPct: 15.0, hPct: 6.1 },
-	{ layerName: "Strong Wind", xPct: 52.6, yPct: 25.6, wPct: 23.9, hPct: 6.1 },
-	{ layerName: "Tornado", xPct: 59.7, yPct: 33.7, wPct: 10.6, hPct: 6.1 },
-	{ layerName: "Hurricane", xPct: 63.2, yPct: 41.0, wPct: 8.7, hPct: 6.1 },
-	{ layerName: "Heat Wave", xPct: 58.5, yPct: 48.9, wPct: 21.1, hPct: 6.1 },
-	{ layerName: "Drought", xPct: 60.5, yPct: 57.3, wPct: 12.7, hPct: 6.1 },
-	{ layerName: "Wildfire", xPct: 61.0, yPct: 65.0, wPct: 7.8, hPct: 6.1 },
-	{ layerName: "Volcanic Activity", xPct: 60.2, yPct: 72.8, wPct: 14.0, hPct: 6.5 },
-	{ layerName: "Earthquake", xPct: 52.0, yPct: 80.3, wPct: 13.6, hPct: 6.3 },
-	{ layerName: "Tsunami", xPct: 38.5, yPct: 80.3, wPct: 10.4, hPct: 6.3 },
-	{ layerName: "Landslide", xPct: 32.6, yPct: 72.8, wPct: 10.2, hPct: 6.5 },
-	{ layerName: "Coastal Flooding", xPct: 21.2, yPct: 65.1, wPct: 18.2, hPct: 6.1 },
-	{ layerName: "Inland Flooding", xPct: 19.9, yPct: 57.3, wPct: 15.5, hPct: 6.1 },
-	{ layerName: "Avalanche", xPct: 26.5, yPct: 49.0, wPct: 10.2, hPct: 6.1 },
-	{ layerName: "Cold Wave", xPct: 22.0, yPct: 41.1, wPct: 20.0, hPct: 6.1 },
-	{ layerName: "Winter Weather", xPct: 16.4, yPct: 33.6, wPct: 28.3, hPct: 6.1 },
-	{ layerName: "Ice Storm", xPct: 28.0, yPct: 25.5, wPct: 19.3, hPct: 6.1 }
-];
-
 // The six categories of the legend, after the EM-DAT disaster classification. Every hazard belongs to one of them,
-// and the hazards of a category sit next to each other on the wheel. The four numbers are % of the legend image.
+// and the hazards of a category sit next to each other on the wheel. Position: center of the
+// title beside its hazards, measured from the center of the wheel in legend units; the four at the sides mirror each other.
+// Colors: the middle hue of the category's hazards, lighter or darker where needed to be readable in the dark or light theme.
 const legendCategories = [
-	{ name: "Meteorological", layerNames: ["Hail", "Lightning", "Strong Wind"], box: [35.3, 4.2, 29.9, 6.2] },
-	{ name: "Meteorological (Hot)", layerNames: ["Tornado", "Hurricane", "Heat Wave"], box: [68.8, 13.9, 29.8, 13.4] },
-	{ name: "Climatological", layerNames: ["Drought", "Wildfire"], box: [69.8, 79.4, 27.7, 6.2] },
-	{ name: "Geophysical", layerNames: ["Volcanic Activity", "Earthquake", "Tsunami"], box: [38.9, 89.9, 22.6, 6.2] },
-	{ name: "Hydrological", layerNames: ["Landslide", "Coastal Flooding", "Inland Flooding", "Avalanche"], box: [5.3, 79.4, 25.4, 6.2] },
-	{ name: "Meteorological (Cold)", layerNames: ["Cold Wave", "Winter Weather", "Ice Storm"], box: [3.0, 13.9, 29.9, 13.4] }
+	{ name: "Meteorological", layerNames: ["Hail", "Lightning", "Strong Wind"], position: [0, -76], colors: ["#e152c6", "#c823aa"] },
+	{ name: "Meteorological (Hot)", layerNames: ["Tornado", "Hurricane", "Heat Wave"], position: [160, -38], colors: ["#df674c", "#c84223"] },
+	{ name: "Climatological", layerNames: ["Drought", "Wildfire"], position: [165, 38], colors: ["#d89b26", "#936a1a"] },
+	{ name: "Geophysical", layerNames: ["Volcanic Activity", "Earthquake", "Tsunami"], position: [0, 76], colors: ["#7ed826", "#497e16"] },
+	{ name: "Hydrological", layerNames: ["Landslide", "Coastal Flooding", "Inland Flooding", "Avalanche"], position: [-168, 38], colors: ["#26d8b1", "#167e67"] },
+	{ name: "Meteorological (Cold)", layerNames: ["Cold Wave", "Winter Weather", "Ice Storm"], position: [-160, -38], colors: ["#8780e9", "#3326d8"] }
 ];
 
-function renderLegendCategories() {
+// Text colors of the hazard names, in the order of layerNames (also used by the layer panel in the light theme)
+const legendTextColors = [
+	"#d86927", "#d84727", "#d72727", "#d72475", "#bf4397", "#964c9c",
+	"#6b4d9e", "#444d9f", "#3f60ab", "#279bd6", "#51c2c4", "#54bc87",
+	"#58b94c", "#5eba47", "#84c341", "#bed630", "#d8af28", "#d88928"
+];
+
+// The legend is drawn 436 by 194 units large and shrinks with its panel
+const legendSize = { width: 436, height: 194, centerX: 218, centerY: 97 };
+const legendRowOffsets = [0, 14, 28, 42, 55.5]; // Height of the hazard names above and below the center
+const legendLabelRadius = 43; // Distance of the hazard names from the center, more for a large wheel
+const legendWheelScale = 1.9; // Size of the wheel at the default symbol size
+const legendLabels = []; // In the order of layerNames
+const legendTitles = []; // In the order of legendCategories
+const legendLines = [];
+let legendPetals;
+
+function createLegendButton(text, shownLayerNames, description) {
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "legend-label";
+	button.textContent = text;
+	button.setAttribute("aria-label", description);
+	button.addEventListener("click", () => window.toggleLayerVisibilityByName?.(...shownLayerNames));
+	legendWheel.appendChild(button);
+	return button;
+}
+
+function placeInLegend(element, x, y) {
+	element.style.left = `${(100 * x / legendSize.width).toFixed(3)}%`;
+	element.style.top = `${(100 * y / legendSize.height).toFixed(3)}%`;
+}
+
+function renderLegend() {
+	// The same flower as on the map, with a score of 100 for every hazard: same colors, opacity and blend mode,
+	// but without the glow, so that the circles stay easy to tell apart
+	const drawing = createSvgElement("svg", { viewBox: `0 0 ${legendSize.width} ${legendSize.height}`, "aria-hidden": "true" });
+	legendPetals = createSvgElement("g", { id: "legendPetals", class: "hex-flower-petals" });
+	layerNames.forEach(function (_, index) {
+		const petal = createFlowerCircle(index, { class: "hex-petal", fill: colors[colorIndices[index]], "fill-opacity": getPetalOpacity(100) });
+		petal.dataset.score = 100;
+		legendPetals.appendChild(petal);
+	});
+	layerNames.forEach(() => legendLines.push(createSvgElement("line", { class: "legend-line" })));
+	drawing.append(...legendLines, legendPetals);
+	legendWheel.appendChild(drawing);
+
+	layerNames.forEach(function (name, index) {
+		const label = createLegendButton(name, [name], `Show only the ${name} layer, or all layers if it is already shown alone`);
+		label.dataset.layerName = name;
+		label.style.color = legendTextColors[index];
+		legendLabels.push(label);
+	});
 	legendCategories.forEach(function (category) {
-		const button = document.createElement("button");
-		button.type = "button";
-		button.className = "legend-hotspot";
 		const hazardList = category.layerNames.join(", ");
-		button.title = hazardList;
-		button.setAttribute("aria-label", `${category.name}: show only ${hazardList}, or all layers if they are already shown alone`);
-		["left", "top", "width", "height"].forEach(function (property, index) {
-			button.style[property] = `${category.box[index]}%`;
-		});
-		button.addEventListener("click", () => window.toggleLayerVisibilityByName?.(...category.layerNames));
-		legendHotspotLayer.appendChild(button);
+		const title = createLegendButton(category.name.replace(" (", "\n("), category.layerNames,
+			`${category.name}: show only ${hazardList}, or all layers if they are already shown alone`);
+		title.classList.add("legend-category");
+		title.title = hazardList;
+		title.style.setProperty("--dark-theme-color", category.colors[0]);
+		title.style.setProperty("--light-theme-color", category.colors[1]);
+		legendTitles.push(title);
 	});
 }
 
-function renderLegendHotspots() {
-	legendHotspotLayer.innerHTML = "";
-	const heightScale = 0.88;
-	const globalYShift = -4.0;
-	const verticalCenter = 50;
-	const yCompression = 0.88;
-	const globalXShift = 0;
-	const referenceNames = new Set(["Hail", "Lightning"]);
-	const referenceHotspots = legendHotspots.filter((item) => referenceNames.has(item.layerName));
-
-	function getLabelLength(name) {
-		return name.replace(/\s+/g, "").length;
-	}
-
-	function estimateWidthByReference(name, fallbackWidth) {
-		if (referenceHotspots.length < 2) {
-			return fallbackWidth;
-		}
-
-		const refA = referenceHotspots[0];
-		const refB = referenceHotspots[1];
-		const lenA = getLabelLength(refA.layerName);
-		const lenB = getLabelLength(refB.layerName);
-		if (lenA === lenB) {
-			return fallbackWidth;
-		}
-
-		const slope = (refB.wPct - refA.wPct) / (lenB - lenA);
-		const intercept = refA.wPct - slope * lenA;
-		const estimated = intercept + slope * getLabelLength(name);
-
-		return Math.max(fallbackWidth * 0.75, Math.min(fallbackWidth * 1.6, estimated));
-	}
-
-	legendHotspots.forEach(function (hotspot) {
-		const hotspotButton = document.createElement("button");
-		hotspotButton.type = "button";
-		hotspotButton.className = "legend-hotspot";
-		hotspotButton.dataset.layerName = hotspot.layerName;
-		hotspotButton.setAttribute("aria-label", `Show only the ${hotspot.layerName} layer, or all layers if it is already shown alone`);
-		// Keep middle nearly stable while pulling top down and bottom up.
-		const adjustedTop = verticalCenter + (hotspot.yPct + globalYShift - verticalCenter) * yCompression;
-		const adjustedHeight = hotspot.hPct * heightScale;
-		const shiftedLeft = hotspot.xPct + globalXShift;
-		const shiftedCenter = shiftedLeft + hotspot.wPct / 2;
-		const adjustedWidth = referenceNames.has(hotspot.layerName)
-			? hotspot.wPct
-			: estimateWidthByReference(hotspot.layerName, hotspot.wPct);
-		const adjustedLeft = shiftedCenter - adjustedWidth / 2;
-		hotspotButton.style.left = `${adjustedLeft}%`;
-		hotspotButton.style.top = `${adjustedTop}%`;
-		hotspotButton.style.width = `${adjustedWidth}%`;
-		hotspotButton.style.height = `${adjustedHeight}%`;
-
-		const layerIndex = layerIndexByName.get(hotspot.layerName);
-		if (typeof layerIndex !== "number") {
-			console.warn(`[legend-hotspot] Unknown layer name "${hotspot.layerName}"`);
-			hotspotButton.disabled = true;
-		} else {
-			hotspotButton.addEventListener("click", function () {
-				if (typeof window.toggleLayerVisibilityByName === "function") {
-					window.toggleLayerVisibilityByName(hotspot.layerName);
-				} else {
-					console.warn("[legend-hotspot] toggleLayerVisibilityByName is not ready yet.");
-				}
-			});
-		}
-
-		legendHotspotLayer.appendChild(hotspotButton);
+// A hazard that is off on the map leaves the wheel, and its name fades but can still be clicked.
+// A category fades when all of its hazards are off.
+function setLegendHazardVisible(index, isVisible) {
+	legendPetals.children[index].setAttribute("display", isVisible ? "inline" : "none");
+	legendLines[index].setAttribute("opacity", isVisible ? 1 : 0.35);
+	legendLabels[index].classList.toggle("is-off", !isVisible);
+	legendCategories.forEach(function (category, categoryIndex) {
+		const isOff = category.layerNames.every((name) => legendLabels[layerIndexByName.get(name)].classList.contains("is-off"));
+		legendTitles[categoryIndex].classList.toggle("is-off", isOff);
 	});
 }
 
-renderLegendHotspots();
-renderLegendCategories();
+// Size of the wheel, places of the hazard names, and opacity of each score
+function updateLegend(symbolSizeFactor) {
+	// The wheel grows more slowly than the symbols on the map, so that the largest one still fits
+	const naturalRadius = (flowerCircleOffset + flowerCircleRadius * circleSizeFactor) * legendWheelScale * Math.sqrt(symbolSizeFactor);
+	const wheelRadius = naturalRadius <= 30 ? naturalRadius : 30 + (naturalRadius - 30) * 0.3;
+	const scale = wheelRadius / (flowerCircleOffset + flowerCircleRadius * circleSizeFactor);
+	const labelRadius = Math.max(legendLabelRadius, wheelRadius + 13);
+	const rowSpread = labelRadius / legendLabelRadius; // The rows of names move apart to make room for a large wheel
+	const { centerX, centerY } = legendSize;
+	legendPetals.setAttribute("transform", `translate(${centerX} ${centerY}) scale(${scale.toFixed(3)})`);
+
+	layerNames.forEach(function (name, index) {
+		const angle = index * 2 * Math.PI / layerNames.length;
+		const sideX = Math.cos(angle) > 0 ? 1 : -1;
+		const sideY = Math.sin(angle) > 0.01 ? -1 : 1;
+		const row = index <= 9 ? Math.min(index, 9 - index) : Math.min(index - 9, 18 - index);
+		const offsetY = legendRowOffsets[row] * rowSpread;
+		const offsetX = Math.max(row === 3 ? 21 : 5.5, Math.sqrt(Math.max(0, labelRadius ** 2 - offsetY ** 2)));
+		placeInLegend(legendLabels[index], centerX + sideX * offsetX, centerY + sideY * offsetY);
+		legendLabels[index].classList.toggle("is-left", sideX < 0);
+
+		// A short line from the edge of the circle to its name: to the side of the name, or for the
+		// names at the very top and bottom, to the edge that faces the wheel
+		const isEndRow = row === legendRowOffsets.length - 1;
+		const line = {
+			x1: centerX + (wheelRadius + 1) * Math.cos(angle),
+			y1: centerY - (wheelRadius + 1) * Math.sin(angle),
+			x2: centerX + sideX * (isEndRow ? offsetX + 3 : offsetX - 3),
+			y2: centerY + sideY * (isEndRow ? offsetY - 7.5 : offsetY)
+		};
+		Object.entries(line).forEach(([end, value]) => legendLines[index].setAttribute(end, value.toFixed(2)));
+	});
+
+	// The bar is as strong as a circle on the map with the same score, without the glow
+	legendCategories.forEach(function ({ position }, index) {
+		placeInLegend(legendTitles[index], centerX + position[0], centerY + position[1] * rowSpread);
+	});
+
+	const barStops = scoreOpacityStops.map((stop) =>
+		`rgba(var(--scale-ink), ${(stop.opacity * hazardLayerOpacity).toFixed(4)}) ${stop.value.toFixed(2)}%`);
+	legendScale.querySelector("#legendScaleBar").style.backgroundImage = `linear-gradient(to right, ${barStops.join(", ")})`;
+}
 
 layerPanelContainer.appendChild(layerPanelContent);
 
@@ -821,15 +861,19 @@ const colors = [
 	"#265ad8", "#3326d8", "#7626d8", "#b826d8", "#d826b7", "#d82675"
 ];
 
-// Text colors of the hazard names in legend.png, in the order of layerNames (used by the light theme)
-const legendTextColors = [
-	"#d86927", "#d84727", "#d72727", "#d72475", "#bf4397", "#964c9c",
-	"#6b4d9e", "#444d9f", "#3f60ab", "#279bd6", "#51c2c4", "#54bc87",
-	"#58b94c", "#5eba47", "#84c341", "#bed630", "#d8af28", "#d88928"
-];
-
 // Define the order of colors and score fields
 const colorIndices = [2, 1, 0, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3];
 const scoreFields = [7, 8, 14, 13, 11, 6, 9, 18, 3, 1, 12, 2, 10, 15, 5, 16, 17, 4];
 
+renderLegend();
 
+let glowShare = 1; // The smaller symbols of the finer levels glow less, see map.js
+
+// Fit the legend and an open pop-up to the sliders in Map Settings; map.js calls this whenever one of them moves
+function updateSymbolStyle() {
+	const getValue = (id) => Number(document.getElementById(`${id}Slider`).value);
+	setScoreOpacityScale(getValue("lowScoreOpacity"), getValue("scoreBoost"));
+	setCircleSize(getValue("circleSize") / 100);
+	setFlowerGlow(getValue("glow") / 100 * glowShare);
+	updateLegend(getValue("symbolSize") / 100);
+}
