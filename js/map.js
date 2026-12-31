@@ -372,8 +372,50 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		pointRendererFactories.push((sizeFactor, level) => createPointRenderer(offsetX, offsetY, scoreField, color, sizeFactor, level));
 	}
 
+	let mapUnits = "hexagon"; // Or "original": counties and census tracts
+
+	// Show the loading dialog while the data for the current units is on its way. Short waits don't show it,
+	// and once open it stays for a moment, so that it never just flashes.
+	const loadingCounts = { hexagon: 0, original: 0 };
+	let loadingTimer;
+	let loadingShownAt = 0;
+	function updateLoadingDialog() {
+		clearTimeout(loadingTimer);
+		if (loadingCounts[mapUnits] > 0) {
+			loadingText.textContent = mapUnits === "hexagon" ? "Loading hexagons..."
+				: view.scale < smallLevelScale ? "Loading census tracts..." : "Loading counties...";
+			if (loadingDialog.hidden) {
+				loadingTimer = setTimeout(function () {
+					loadingDialog.hidden = false;
+					loadingShownAt = performance.now();
+				}, 300);
+			}
+		} else if (!loadingDialog.hidden) {
+			loadingTimer = setTimeout(() => { loadingDialog.hidden = true; }, loadingShownAt + 700 - performance.now());
+		}
+	}
+	function showLoading(units, promise) {
+		loadingCounts[units]++;
+		updateLoadingDialog();
+		const finish = function () {
+			loadingCounts[units]--;
+			updateLoadingDialog();
+		};
+		promise.then(finish, finish);
+		return promise;
+	}
+	view.ui.add(loadingDialog, "manual");
+
+	// Loaded data takes another moment to appear on the map
+	async function waitUntilDrawn(drawnLayers) {
+		const layerViews = await Promise.all(drawnLayers.map((layer) => view.whenLayerView(layer)));
+		for (let i = 0; i < 100 && layerViews.some((layerView) => layerView.updating); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+	}
+
 	// All 18 layers use the same file: download it once, share it, and add the layers below the hexagons
-	fetch(featureLayerUrl).then(function (response) {
+	showLoading("hexagon", fetch(featureLayerUrl).then(function (response) {
 		if (!response.ok) {
 			throw new Error(`${featureLayerUrl}: ${response.status}`);
 		}
@@ -384,11 +426,11 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 			layer.url = sharedUrl;
 		});
 		map.addMany(layers, 0);
+		return waitUntilDrawn(layers);
 	}).catch(function (error) {
 		console.error("[data] Could not load the hazard symbols", error);
-	});
+	}));
 
-	let mapUnits = "hexagon"; // Or "original": counties and census tracts
 	const isHazardVisible = layers.map(() => true);
 
 	function setLayerVisibilityByIndex(index, visible) {
@@ -462,7 +504,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 	let isMediumLevelReady = false;
 
 	function loadMediumLevel() {
-		mediumLevelPromise = mediumLevelPromise || fetch("data/hexagons_250.geojson").then(function (response) {
+		mediumLevelPromise = mediumLevelPromise || showLoading("hexagon", fetch("data/hexagons_250.geojson").then(function (response) {
 			if (!response.ok) {
 				throw new Error(`hexagons_250.geojson: ${response.status}`);
 			}
@@ -496,7 +538,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		}).catch(function (error) {
 			mediumLevelPromise = undefined; // Try again on the next zoom
 			console.error("[data] Could not load the 250-sq-mi hexagons", error);
-		});
+		}));
 		return mediumLevelPromise;
 	}
 
@@ -590,7 +632,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		if (mapUnits !== "hexagon" || view.scale >= smallLevelScale || !isMediumLevelReady) {
 			return;
 		}
-		prepareSmallLayers().then(function (tileNames) {
+		showLoading("hexagon", prepareSmallLayers().then(function (tileNames) {
 			return Promise.all(getVisibleTiles(tileNames, tileDegrees).map(loadSmallTile));
 		}).then(function () {
 			if (!isSmallLevelReady) {
@@ -603,7 +645,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 			updateLevel();
 		}).catch(function (error) {
 			console.error("[data] Could not load the smallest hexagons", error);
-		});
+		}));
 	}
 	view.watch("stationary", function (isStationary) {
 		if (isStationary) {
@@ -727,10 +769,12 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 	}
 
 	// Bring the original units up to date with the part of the map in view
-	async function updateOriginalUnits() {
-		if (mapUnits !== "original") {
-			return;
-		}
+	function updateOriginalUnits() {
+		return mapUnits === "original" ? showLoading("original", loadOriginalUnits()) : Promise.resolve();
+	}
+
+	const drawnLevels = new Set();
+	async function loadOriginalUnits() {
 		try {
 			await loadOriginalCounties();
 			await updateOriginalSpacing("county");
@@ -746,6 +790,11 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 				}
 			}
 			updateLevel();
+			const level = view.scale < smallLevelScale ? "tract" : "county";
+			if (!drawnLevels.has(level)) {
+				await waitUntilDrawn(originalLayers[level]);
+				drawnLevels.add(level);
+			}
 		} catch (error) {
 			console.error("[data] Could not load the counties or census tracts", error);
 		}
@@ -770,6 +819,7 @@ require(["esri/Map", "esri/views/MapView", "esri/layers/GeoJSONLayer", "esri/lay
 		});
 		closeHexPopup();
 		updateLevel();
+		updateLoadingDialog();
 		updateOriginalUnits();
 		loadSmallLevel();
 	}

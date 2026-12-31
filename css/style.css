@@ -127,6 +127,7 @@ body,
 #layerPanelContainer,
 #infoDialog,
 #settingsContainer,
+#loadingDialog,
 #tractNotice {
 	backdrop-filter: blur(9px);
 	-webkit-backdrop-filter: blur(9px);
@@ -178,6 +179,51 @@ body,
 
 #tractNotice[hidden] {
 	display: none;
+}
+
+#loadingDialog {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 14px;
+	box-sizing: border-box;
+	min-width: 196px;
+	padding: 22px 24px 18px;
+	border-radius: var(--radius-lg);
+	background: var(--panel-bg);
+	box-shadow: var(--shadow-lg);
+	color: var(--text-primary);
+	font: 600 var(--text-md)/1.3 var(--font-ui);
+	white-space: nowrap;
+	pointer-events: none; /* The map below can still be moved */
+	z-index: 3;
+}
+
+#loadingDialog[hidden] {
+	display: none;
+}
+
+#loadingDialog img {
+	width: 64px;
+	height: 64px;
+	animation: turn 1.6s linear infinite;
+}
+
+@keyframes turn {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+/* For people who turned off animations on their device */
+@media (prefers-reduced-motion: reduce) {
+	#loadingDialog img {
+		animation-duration: 8s;
+	}
 }
 
 #legendHeader {
@@ -1010,6 +1056,11 @@ body,
 	#tractNotice {
 		top: auto;
 		bottom: calc(20px + var(--panel-bottom) + var(--legend-height, 60px) + var(--settings-height, 118px));
+	}
+
+	/* In the middle of the free space above the panels */
+	#loadingDialog {
+		top: max(130px, calc((100% - 20px - var(--panel-bottom) - var(--legend-height, 60px) - var(--settings-height, 118px)) / 2));
 	}
 
 	/* The open list is wide enough to reach under the search box */

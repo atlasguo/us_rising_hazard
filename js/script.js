@@ -602,6 +602,17 @@ tractNoticeButton.type = "button";
 tractNoticeButton.textContent = "Got it";
 tractNotice.append(tractNoticeText, tractNoticeButton);
 
+// Small dialog in the middle of the map while data is loading: the color wheel of the legend, turning; see map.js
+const loadingDialog = document.createElement("div");
+loadingDialog.id = "loadingDialog";
+loadingDialog.setAttribute("role", "status");
+loadingDialog.hidden = true;
+const loadingWheel = document.createElement("img");
+loadingWheel.src = "img/icon.png?v=2";
+loadingWheel.alt = "";
+const loadingText = document.createElement("span");
+loadingDialog.append(loadingWheel, loadingText);
+
 // Map settings panel
 const settingsContainer = document.createElement("div");
 settingsContainer.id = "settingsContainer";
